@@ -58,6 +58,7 @@ and the existing access control behaviour.
   `.yarn/releases/yarn-4.17.1.cjs`, selects `node-modules`, and enables package
   scripts ([manifest](https://github.com/Maintainerr/Maintainerr/blob/276ec9dd9cb7608b8577190a14b03e9a8f831510/package.json),
   [Yarn configuration](https://github.com/Maintainerr/Maintainerr/blob/276ec9dd9cb7608b8577190a14b03e9a8f831510/.yarnrc.yml)).
+
 - `yarn.lock` is a Yarn lockfile (metadata version 10). CI installs Node 26,
   activates Corepack, installs the native canvas prerequisites, then runs
   `yarn --immutable`; that mode makes lockfile change a failure
@@ -65,6 +66,7 @@ and the existing access control behaviour.
   The Dockerfile instead installs Corepack and runs `yarn install` without the
   immutable flag before copying the full tree; a native package should use the
   stricter CI invocation.
+
 - The release Docker build is the exact available production recipe:
 
   1. Install `build-base`, Python 3, pkg-config, cairo, Pango, JPEG, giflib,
@@ -85,6 +87,7 @@ and the existing access control behaviour.
   ([Turbo graph](https://github.com/Maintainerr/Maintainerr/blob/276ec9dd9cb7608b8577190a14b03e9a8f831510/turbo.json),
   [server manifest](https://github.com/Maintainerr/Maintainerr/blob/276ec9dd9cb7608b8577190a14b03e9a8f831510/apps/server/package.json),
   [UI manifest](https://github.com/Maintainerr/Maintainerr/blob/276ec9dd9cb7608b8577190a14b03e9a8f831510/apps/ui/package.json)).
+
 - `better-sqlite3`, `canvas`, and `sharp` are runtime dependencies. Upstream's
   Docker build comments name cairo/Pango/JPEG/giflib/pixman/librsvg as the
   node-canvas inputs and cairo/Pango/JPEG/giflib/pixman/librsvg plus `curl` as
