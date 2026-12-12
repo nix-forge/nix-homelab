@@ -159,7 +159,6 @@ def _verify_login(base: str, username: str, password: str, *, bazarr: bool) -> N
             data={
                 "username": username,
                 "password": password,
-                "rememberMe": "off",
             },
             form=True,
         )
