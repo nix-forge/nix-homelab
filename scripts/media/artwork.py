@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+from http import HTTPStatus
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
@@ -32,6 +34,8 @@ MAX_YEAR_DIFFERENCE = 1
 MIN_PIXELS = 1000
 MAX_ASPECT_RATIO = 1.1
 MAX_BYTES = 20 * 1024 * 1024
+FETCH_ATTEMPTS = 3
+MAX_RETRY_AFTER = 30
 Image.MAX_IMAGE_PIXELS = 40_000_000
 
 
@@ -43,15 +47,36 @@ def fetch(url: str) -> bytes:
 
     Raises:
         ValueError: The scheme or response size is unsupported.
+        HTTPError: The provider rejected the request or remained unavailable.
 
     """
     if urlparse(url).scheme != "https":
         message = "Artwork requires HTTPS"
         raise ValueError(message)
     time.sleep(1)  # Keep archive requests serial and rate-limited.
-    request = Request(url, headers={"User-Agent": "nix-homelab-artwork/1.0"})
-    with urlopen(request, timeout=25) as response:
-        data = response.read(MAX_BYTES + 1)
+    request = Request(
+        url,
+        headers={
+            "User-Agent": "nix-homelab-artwork/1.0 (https://github.com/nix-forge/nix-homelab)",
+        },
+    )
+    for attempt in range(FETCH_ATTEMPTS):
+        try:
+            with urlopen(request, timeout=25) as response:
+                data = response.read(MAX_BYTES + 1)
+            break
+        except HTTPError as error:
+            retry_after = error.headers.get("Retry-After", "2").strip()
+            if (
+                error.code
+                not in {HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE}
+                or attempt == FETCH_ATTEMPTS - 1
+                or re.fullmatch(r"[0-9]{1,2}", retry_after) is None
+                or int(retry_after) > MAX_RETRY_AFTER
+            ):
+                raise
+            error.close()
+            time.sleep(max(int(retry_after), 2 ** (attempt + 1)))
     if len(data) > MAX_BYTES:
         message = "Artwork exceeds size limit"
         raise ValueError(message)
