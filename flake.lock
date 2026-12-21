@@ -41,11 +41,11 @@
         "nixpkgs-lib": "nixpkgs-lib"
       },
       "locked": {
-        "lastModified": 1793576659,
-        "narHash": "sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo=",
+        "lastModified": 1796169493,
+        "narHash": "sha256-Ljl9I/IJyDOIfWQtXod8f81JnDgc4HoveQrobekrtX4=",
         "owner": "hercules-ci",
         "repo": "flake-parts",
-        "rev": "ea2630b7470978622c7689a1ff75d2b389175399",
+        "rev": "63bf28d1422cb81de4e64a29cb4c7b92ca5d97fc",
         "type": "github"
       },
       "original": {
@@ -77,11 +77,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1796840808,
-        "narHash": "sha256-CiN1yJeCXmymj87irCF6TEvUCqZU7dRwN0C91bQ5t/Y=",
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "a349d4b3ce421fa2a68b233bf13609665ebf0884",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
         "type": "github"
       },
       "original": {
@@ -93,11 +93,11 @@
     },
     "nixpkgs-lib": {
       "locked": {
-        "lastModified": 1793504054,
-        "narHash": "sha256-ThkfL3D/FhCiZFc9+3BtxwuMmpuK+/bGtXCSo1+yVew=",
+        "lastModified": 1795928076,
+        "narHash": "sha256-2/n+aJ69nHqhMh3//zNOzohEu5bI29vtIhtXQ6Cns3M=",
         "owner": "nix-community",
         "repo": "nixpkgs.lib",
-        "rev": "7851ba61fd862b277cb6a9cef37394bc18bb94e4",
+        "rev": "052e13f3a0d2defdd6ac5024c21fc127d1da09ee",
         "type": "github"
       },
       "original": {
@@ -115,11 +115,11 @@
         "systems": "systems"
       },
       "locked": {
-        "lastModified": 1796843233,
-        "narHash": "sha256-SGPHlQKmxfiu7xAR+IyFZBG4MKZAlEedvMJjegCJEL8=",
+        "lastModified": 1797596128,
+        "narHash": "sha256-h1+bkaWiwvQ7IcktlCcrINQG5s2/6sthaX0BMxUPI18=",
         "owner": "nix-forge",
         "repo": "nixpkgs-personal",
-        "rev": "cc19207004033e57c205a910984e45ae239fbb51",
+        "rev": "cd62d1f4701811dbb6d41fbd202d88f288d815ca",
         "type": "github"
       },
       "original": {
@@ -199,11 +199,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796653082,
-        "narHash": "sha256-Hd1b9IfqA3wBf1b9oPQ9BsiG8+3TEmdhqZtqZbjk0Qw=",
+        "lastModified": 1797257768,
+        "narHash": "sha256-TKgITKoqbXHQmgi/KpbmyrHcOsnN+8B+Ru4ijgD+NLM=",
         "owner": "nix-forge",
         "repo": "vpn-confinement",
-        "rev": "80ac126e7a4cd5c0bcb80db43bb7dc98412e4c08",
+        "rev": "f7e93808ca6cfc3250314d6b60a09140f9d9b4d8",
         "type": "github"
       },
       "original": {
