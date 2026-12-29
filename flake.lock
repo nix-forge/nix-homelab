@@ -115,11 +115,11 @@
         "systems": "systems"
       },
       "locked": {
-        "lastModified": 1797596128,
-        "narHash": "sha256-h1+bkaWiwvQ7IcktlCcrINQG5s2/6sthaX0BMxUPI18=",
+        "lastModified": 1798204826,
+        "narHash": "sha256-Yg4y0+OWa59Eby6GYI87dlrkkt6xv0IIFDwlczuHrP8=",
         "owner": "nix-forge",
         "repo": "nixpkgs-personal",
-        "rev": "cd62d1f4701811dbb6d41fbd202d88f288d815ca",
+        "rev": "3d7723804241dcde0c82c5e39b8380d18bb44a99",
         "type": "github"
       },
       "original": {
