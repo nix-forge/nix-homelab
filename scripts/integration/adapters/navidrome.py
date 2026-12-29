@@ -4,7 +4,13 @@ import json
 import os
 from pathlib import Path
 
-from common import APIError, ConfigurationError, merge, password_fingerprint
+from common import (
+    APIError,
+    ConfigurationError,
+    merge,
+    password_fingerprint,
+    record_claimed,
+)
 
 
 def reconcile_navidrome(client, config, dry_run):
@@ -26,7 +32,15 @@ def reconcile_navidrome(client, config, dry_run):
         if dry_run:
             return {"bootstrapRequired": True}
         # The server independently rejects this operation if any user exists.
-        token = client.request("POST", "/auth/createAdmin", login)["token"]
+        record_claimed(False)
+        try:
+            token = client.request("POST", "/auth/createAdmin", login)["token"]
+        except APIError as refusal:
+            if refusal.status == 403:
+                record_claimed(True)
+            raise
+    if not dry_run:
+        record_claimed(True)
     client.headers = {"X-ND-Authorization": "Bearer " + token}
     users = client.request("GET", "/api/user")
     state_path = Path(os.environ["STATE_DIRECTORY"]) / "audio-password-state.json"

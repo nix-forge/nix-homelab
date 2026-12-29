@@ -36,8 +36,8 @@ firewall policy remain host responsibilities.
 
 ## Prowlarr route
 
-Use `homelab.indexerProxy.enable` and
-`homelab.apps.prowlarr.proxyOnly = true`. The latter gives Prowlarr access to
+Use `homelab.indexerProxy.enable`, which also switches on
+`homelab.apps.prowlarr.proxyOnly`. The latter gives Prowlarr access to
 loopback and the VPN namespace's host-link address while denying direct public
 IP connections and host DNS. Configure a Prowlarr SOCKS5 proxy on that host-link address,
 using a distinct route tag. Supply the matching name, tag, host, and port under
@@ -46,9 +46,11 @@ enables torrent indexers with that route tag and a book category. A missing or
 mismatched proxy keeps the BookOrbit HTTPS site closed on startup. Direct
 Prowlarr egress remains denied if the proxy changes later.
 
-The local Unix socket bridge joins the VPN-confined BookOrbit namespace to
-host-local Prowlarr. It is owned by the BookOrbit account and does not expose
-Prowlarr on the LAN. The Prowlarr API key enters BookOrbit through a systemd
+BookOrbit reaches host-local Prowlarr at `127.0.0.1:<prowlarr.port>` inside the
+VPN namespace through `homelab.vpn.hostServices`, which Wyrmhole serves
+with `connectToHost`. Every service in the namespace can open that port, so
+Prowlarr must keep authentication enabled for local addresses. It is not
+exposed on the LAN. The Prowlarr API key enters BookOrbit through a systemd
 credential and is encrypted by BookOrbit's sealed request key.
 
 ## Boundaries and verification

@@ -9,14 +9,7 @@
 let
   apps = config.homelab.optional.apps;
   secret = name: "/run/nix-seal/system/secrets/${name}";
-  arrUrl =
-    name:
-    let
-      raw = config.services.${name}.settings.server.urlbase or "";
-      base =
-        if raw == "" || raw == "/" then "" else "/${lib.removeSuffix "/" (lib.removePrefix "/" raw)}";
-    in
-    "http://127.0.0.1:${toString config.services.${name}.settings.server.port}${base}";
+  arrUrl = name: config.homelab.catalog.${name}.endpoint.url;
 in
 {
   config = lib.mkMerge [
@@ -75,7 +68,7 @@ in
       services.shelfmark.environment = {
         AUTH_METHOD = "builtin";
         SEARCH_MODE = "universal";
-        PROWLARR_URL = arrUrl "prowlarr";
+        PROWLARR_URL = config.homelab.catalog.prowlarr.endpoint.url;
         QBITTORRENT_URL = "http://${config.homelab.apps.qbittorrent.bindAddress}:${toString config.homelab.apps.qbittorrent.webuiPort}";
         QBITTORRENT_CATEGORY = "books";
         PROWLARR_TORRENT_CLIENT = "qbittorrent";

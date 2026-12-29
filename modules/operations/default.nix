@@ -25,203 +25,49 @@ let
       pkgs.postgresql;
   caBundle = config.security.pki.caBundle;
   runtimeFile = types.strMatching "/[A-Za-z0-9_./-]+";
-  enabled =
-    name:
-    (config.homelab.apps.${name}.enable or false)
-    || (lib.attrByPath [ "homelab" "optional" "apps" name "enable" ] false config);
-  entry = name: paths: {
-    inherit paths;
-    units = [ "${name}.service" ] ++ integrationUnits;
-  };
-  relativeState = path: if lib.hasPrefix "/" path then path else "/var/lib/${path}";
+  # Generated records. Setting one field on a host keeps the other defaults.
+  fieldDefaults = lib.mapAttrs (_: lib.mapAttrs (_: mkDefault));
+  catalog = lib.filterAttrs (_: service: service.enable) config.homelab.catalog;
   integrationState = import ./.integration-state.nix { inherit config lib; };
   integrationUnits = integrationState.units;
-  native = {
-    syncthing = {
-      paths = lib.unique [
-        config.services.syncthing.configDir
-        config.services.syncthing.databaseDir
-      ];
-      units = [
-        "syncthing.service"
-      ]
-      ++ lib.optional (builtins.hasAttr "syncthing-init" config.systemd.services) "syncthing-init.service"
-      ++ integrationUnits;
-    };
-    adguardhome = entry "adguardhome" [ "/var/lib/AdGuardHome" ];
-    scrutiny = {
-      paths = [
-        "/var/lib/scrutiny"
-      ]
-      ++ lib.optional config.services.scrutiny.influxdb.enable "/var/lib/influxdb2";
-      units = [
-        "scrutiny.service"
-      ]
-      ++ lib.optional config.services.scrutiny.influxdb.enable "influxdb2.service"
-      ++ lib.optionals config.services.scrutiny.collector.enable [
-        "scrutiny-collector.service"
-        "scrutiny-collector.timer"
-      ]
-      ++ integrationUnits;
-    };
-    autobrr = entry "autobrr" [ "/var/lib/autobrr" ];
-    cross-seed = entry "cross-seed" [ config.services.cross-seed.configDir ];
-    komga = entry "komga" [ config.services.komga.stateDir ];
-    kavita = entry "kavita" [ config.services.kavita.dataDir ];
-    shelfmark = entry "shelfmark" [ config.services.shelfmark.environment.CONFIG_DIR ];
-    pinchflat = entry "pinchflat" [ "/var/lib/pinchflat" ];
-    immich = {
-      paths = lib.unique [
-        "/var/lib/immich"
-        config.services.immich.mediaLocation
-      ];
-      units = [
-        "immich-server.service"
-      ]
-      ++ lib.optional config.services.immich.machine-learning.enable "immich-machine-learning.service"
-      ++ integrationUnits;
-    };
-    paperless = {
-      paths = lib.unique [
-        config.services.paperless.dataDir
-        config.services.paperless.mediaDir
-        config.services.paperless.consumptionDir
-      ];
-      units = [
-        "paperless-web.service"
-        "paperless-consumer.service"
-        "paperless-task-queue.service"
-        "paperless-scheduler.service"
-      ]
-      ++ integrationUnits;
-    };
-    sonarr = entry "sonarr" [ config.services.sonarr.dataDir ];
-    sonarr-anime = entry "sonarr-anime" [ "/var/lib/homelab-sonarr-anime" ];
-    radarr = entry "radarr" [ config.services.radarr.dataDir ];
-    lidarr = entry "lidarr" [ config.services.lidarr.dataDir ];
-    bazarr = entry "bazarr" [ config.services.bazarr.dataDir ];
-    prowlarr = entry "prowlarr" [ config.services.prowlarr.dataDir ];
-    seerr = entry "seerr" [ config.services.seerr.configDir ];
-    qbittorrent = entry "qbittorrent" [ config.services.qbittorrent.profileDir ];
-    sabnzbd = entry "sabnzbd" [ (relativeState config.services.sabnzbd.stateDir) ];
-    nzbget = entry "nzbget" [ "/var/lib/nzbget" ];
-    jellyfin = entry "jellyfin" (
-      lib.unique [
-        config.services.jellyfin.dataDir
-        config.services.jellyfin.configDir
-      ]
-    );
-    plex = entry "plex" [ config.services.plex.dataDir ];
-    navidrome = entry "navidrome" [
-      (config.services.navidrome.settings.DataFolder or "/var/lib/navidrome")
-    ];
-    audiobookshelf = entry "audiobookshelf" [ (relativeState config.services.audiobookshelf.dataDir) ];
-  };
-  url = import ../lib/http-url.nix lib;
-  endpointUrlType = types.strMatching "https?://([-A-Za-z0-9._]+|[[][0-9A-Fa-f:.]+[]])(:[0-9]+)?(/[-A-Za-z0-9_./]*)?";
-  endpoint = address: { url = address; };
-  arrEndpoint =
-    name: host:
+  catalogState = lib.mapAttrs (_: service: {
+    paths = service.state;
+    units = map (unit: "${unit}.service") service.units ++ service.writers ++ integrationUnits;
+  }) (lib.filterAttrs (_: service: service.state != [ ]) catalog);
+  catalogEndpoints = lib.mapAttrs (
+    _: service:
     let
-      server = config.services.${name}.settings.server;
-      segments = lib.filter (segment: segment != "") (lib.splitString "/" (server.urlbase or ""));
-      base = lib.optionalString (segments != [ ]) "/${lib.concatStringsSep "/" segments}";
+      inherit (service) endpoint;
     in
-    endpoint "${url host server.port}${base}";
-  webAvailability = address: {
-    url = address;
-    conditions = [ "[STATUS] == any(200, 302, 303, 307, 308, 401, 403)" ];
-    description = "Web listener availability; authenticated application checks are host-owned";
-  };
-  nativeEndpoints = {
-    autobrr = {
-      url = url config.services.autobrr.settings.host config.services.autobrr.settings.port;
-      healthUrl = "${url config.services.autobrr.settings.host config.services.autobrr.settings.port}/api/healthz/readiness";
-    };
-    cross-seed = {
-      url = url config.services.cross-seed.settings.host config.services.cross-seed.settings.port;
-      monitor = false;
-      description = "cross-seed API; configure an authenticated health probe on the host";
-    };
-    flaresolverr = endpoint (
-      url (lib.attrByPath [
-        "systemd"
-        "services"
-        "flaresolverr"
-        "environment"
-        "HOST"
-      ] "127.0.0.1" config) config.services.flaresolverr.port
-    );
-    komga = webAvailability (url "127.0.0.1" config.services.komga.settings.server.port);
-    kavita = webAvailability (url "127.0.0.1" config.services.kavita.settings.Port);
-    shelfmark = webAvailability (url "127.0.0.1" config.services.shelfmark.environment.FLASK_PORT);
-    pinchflat = webAvailability (url "127.0.0.1" config.services.pinchflat.port);
-    immich = {
-      url = url config.services.immich.host config.services.immich.port;
-      healthUrl = "${url config.services.immich.host config.services.immich.port}/api/server/ping";
-    };
-    paperless = webAvailability (url config.services.paperless.address config.services.paperless.port);
-    syncthing = webAvailability "http://${config.services.syncthing.guiAddress}";
-    adguardhome =
-      let
-        adguard = config.services.adguardhome;
-        # New native modules expose the listener through nullable settings, not
-        # the deprecated nullable port option. Read their actual declared default.
-        nativeAddress = (options.services.adguardhome.settings.type.getSubOptions [ ]).http.address.default;
-        address = if adguard.settings == null then nativeAddress else adguard.settings.http.address;
-        components = lib.splitString ":" address;
-        host = lib.removePrefix "[" (lib.removeSuffix "]" (lib.concatStringsSep ":" (lib.init components)));
-        port = lib.toInt (lib.last components);
-      in
-      webAvailability (url host port);
-    scrutiny = endpoint "${url config.services.scrutiny.settings.web.listen.host config.services.scrutiny.settings.web.listen.port}${config.services.scrutiny.settings.web.listen.basepath}";
-    sonarr = arrEndpoint "sonarr" config.services.sonarr.settings.server.bindaddress;
-    sonarr-anime = endpoint (url "127.0.0.1" config.services.sonarr-anime.port);
-    radarr = arrEndpoint "radarr" config.services.radarr.settings.server.bindaddress;
-    lidarr = arrEndpoint "lidarr" config.services.lidarr.settings.server.bindaddress;
-    bazarr = endpoint (url "127.0.0.1" config.services.bazarr.settings.general.port);
-    prowlarr = arrEndpoint "prowlarr" config.services.prowlarr.settings.server.bindaddress;
-    qbittorrent = endpoint (
-      url config.homelab.apps.qbittorrent.bindAddress config.homelab.apps.qbittorrent.webuiPort
-    );
-    sabnzbd = endpoint (
-      url config.services.sabnzbd.settings.misc.host config.homelab.apps.sabnzbd.port
-    );
-    nzbget = endpoint (
-      url config.homelab.apps.nzbget.bindAddress config.homelab.apps.nzbget.controlPort
-    );
-    jellyfin = {
-      url =
-        if config.homelab.integrations.jellyfin != null then
-          config.homelab.integrations.jellyfin.url
+    {
+      inherit (endpoint) url monitor;
+      description =
+        if endpoint.description != null then
+          endpoint.description
+        else if service.description != "" then
+          service.description
         else
-          "http://127.0.0.1:8096";
-      healthUrl = "${
-        lib.removeSuffix "/" (
-          if config.homelab.integrations.jellyfin != null then
-            config.homelab.integrations.jellyfin.url
-          else
-            "http://127.0.0.1:8096"
-        )
-      }/health";
-      conditions = [
-        "[STATUS] == 200"
-        "[BODY] == Healthy"
-      ];
-    };
-    seerr = {
-      url = url "127.0.0.1" config.services.seerr.port;
-      healthUrl = "${url "127.0.0.1" config.services.seerr.port}/api/v1/status";
-    };
-    plex = endpoint "http://127.0.0.1:32400/web";
-    navidrome = endpoint (
-      url (config.services.navidrome.settings.Address or "0.0.0.0"
-      ) config.services.navidrome.settings.Port
-    );
-    audiobookshelf = endpoint (
-      url config.services.audiobookshelf.host config.services.audiobookshelf.port
-    );
+          service.title;
+    }
+    // lib.optionalAttrs (endpoint.healthUrl != null) { inherit (endpoint) healthUrl; }
+    // lib.optionalAttrs (endpoint.conditions != null) { inherit (endpoint) conditions; }
+  ) (lib.filterAttrs (_: service: service.endpoint != null) catalog);
+  # Applications that keep their data in the local database server.
+  catalogDatabases = lib.concatMapAttrs (
+    name: service:
+    lib.listToAttrs (
+      map (database: {
+        name = if service.databases == [ database ] then name else "${name}-${database}";
+        value = { inherit database; };
+      }) service.databases
+    )
+  ) catalog;
+  ownState = name: {
+    paths = [ "/var/lib/${name}" ];
+    units = [ "${name}.service" ] ++ integrationUnits;
   };
+  enabled = name: catalog ? ${name};
+  endpointUrlType = types.strMatching "https?://([-A-Za-z0-9._]+|[[][0-9A-Fa-f:.]+[]])(:[0-9]+)?(/[-A-Za-z0-9_./]*)?";
   renderedState = lib.mapAttrs (
     name: state:
     state
@@ -238,6 +84,14 @@ let
     builtins.toJSON (lib.mapAttrs (_: database: removeAttrs database [ "passwordFile" ]) cfg.postgresql)
   );
   restoreConfig = pkgs.writeText "homelab-database-restore.json" (builtins.toJSON cfg.postgresql);
+  applicationRestoreConfig = pkgs.writeText "homelab-restore.json" (
+    builtins.toJSON {
+      inherit (cfg.backup) job;
+      inherit staging;
+      inventory = renderedState;
+      databases = cfg.postgresql;
+    }
+  );
   recovery = "${pkgs.python3}/bin/python3 ${../../scripts/operations/recovery.py}";
   staging = "${cfg.backup.stagingDir}/snapshot";
   pressureConfig = pkgs.writeText "homelab-pressure.json" (
@@ -265,7 +119,12 @@ in
     ./arr-postgresql.nix
   ];
   options.homelab.operations = {
-    enable = mkEnableOption "an inventory of application state and optional operational integrations";
+    enable = mkOption {
+      type = types.bool;
+      default = cfg.lanHttps.enable || config.homelab.integrations.automatic.enable;
+      defaultText = lib.literalMD "true with `lanHttps` or `integrations.automatic`";
+      description = "Keep an inventory of application state, install `homelab-doctor`, and allow backup, monitoring and dashboard integrations.";
+    };
     state = mkOption {
       default = { };
       description = "State directories and every writer to stop for a consistent copy. Override entries when external databases or queue paths are used. Media and secret catalogs are separate host backup decisions.";
@@ -279,7 +138,7 @@ in
             prepareCommand = mkOption {
               type = types.nullOr types.lines;
               default = null;
-              description = "Host export command run after all writers stop and before state copies. A failure aborts staging and restarts writers. Read secrets from runtime files.";
+              description = "Host export command run after all writers stop and before state copies. A failure aborts staging and restarts writers. It must not start a writer. Read secrets from runtime files.";
             };
             units = mkOption {
               type = types.listOf (types.strMatching "[A-Za-z0-9_@.:-]+\\.(service|timer)");
@@ -426,7 +285,7 @@ in
       };
       clients = mkOption {
         default = { };
-        description = "qBittorrent v5 and/or SABnzbd APIs. qBittorrent credentials are a JSON username/password object; SABnzbd uses a raw API key file.";
+        description = "qBittorrent v5 and/or SABnzbd APIs. `integrations.automatic` fills these in. The qBittorrent file holds an API key or a JSON username/password object; SABnzbd uses a raw API key file.";
         type = types.attrsOf (
           types.submodule {
             options = {
@@ -447,7 +306,8 @@ in
       enable = mkEnableOption "Gatus checks generated from the endpoint inventory";
       alerts = mkOption {
         type = types.listOf types.str;
-        default = [ ];
+        default = lib.attrNames (config.services.gatus.settings.alerting or { });
+        defaultText = lib.literalMD "every provider under `services.gatus.settings.alerting`";
         description = "Native Gatus alert types for generated endpoints; configure their providers under services.gatus.settings.alerting.";
       };
     };
@@ -461,258 +321,299 @@ in
     };
   };
 
-  config = mkIf cfg.enable (
-    lib.mkMerge [
-      {
-        homelab.operations.state = lib.mapAttrs (_: mkDefault) (
-          (lib.filterAttrs (name: _: enabled name) native)
-          // integrationState.entries
-          // lib.optionalAttrs config.services.recyclarr.enable {
-            recyclarr = (entry "recyclarr" [ "/var/lib/recyclarr" ]) // {
-              units = [
-                "recyclarr.service"
-                "recyclarr.timer"
-              ]
-              ++ integrationUnits;
-            };
-          }
-          // lib.optionalAttrs cfg.notifications.enable { ntfy = entry "ntfy-sh" [ "/var/lib/ntfy-sh" ]; }
-          // lib.optionalAttrs cfg.monitoring.enable { gatus = entry "gatus" [ "/var/lib/gatus" ]; }
-        );
-        homelab.operations.endpoints = lib.mapAttrs (_: mkDefault) (
-          lib.filterAttrs (name: _: enabled name) nativeEndpoints
-        );
-        environment.etc."homelab/state-inventory.json".source = inventory;
-        environment.etc."homelab/database-exports.json".source = databaseConfig;
-        assertions = [
-          {
-            assertion = lib.all pathSafe (
-              lib.concatMap (entry: entry.paths) (builtins.attrValues cfg.state) ++ [ cfg.backup.stagingDir ]
-            );
-            message = "Operations state paths must be dedicated paths outside /nix/store without parent traversal.";
-          }
-          {
-            assertion = lib.all (entry: entry.paths != [ ] && entry.units != [ ]) (
-              builtins.attrValues cfg.state
-            );
-            message = "Each recovery state entry needs paths and writer units.";
-          }
-          {
-            assertion = lib.all (name: builtins.match "[A-Za-z0-9_-]+" name != null) (
-              builtins.attrNames cfg.state
-            );
-            message = "Recovery state entry names must be safe directory components.";
-          }
-        ];
-      }
-      (mkIf (cfg.backup.job != null) {
-        assertions = [
-          {
-            assertion = cfg.state != { };
-            message = "Recovery integration requires a nonempty state inventory.";
-          }
-          {
-            assertion = config.services.restic.backups.${cfg.backup.job}.user == "root";
-            message = "Recovery staging requires a root-owned Restic job.";
-          }
-          {
-            assertion = lib.all (
-              path:
-              !(lib.hasPrefix "${path}/" "${cfg.backup.stagingDir}/")
-              && !(lib.hasPrefix "${cfg.backup.stagingDir}/" "${path}/")
-            ) (lib.concatMap (entry: entry.paths) (builtins.attrValues cfg.state));
-            message = "Recovery staging and source directories must not overlap.";
-          }
-        ]
-        ++ (
-          (lib.mapAttrsToList (name: database: {
-            assertion =
-              builtins.match "[A-Za-z0-9_-]+" name != null
-              && (
-                if database.local then
-                  config.services.postgresql.enable && database.user == "postgres" && lib.hasPrefix "/" database.host
-                else
-                  database.passwordFile != null && safeRuntime database.passwordFile
-              );
-            message = "PostgreSQL exports need a safe name and either local PostgreSQL peer authentication or a runtime pgpass file.";
-          }) cfg.postgresql)
-          ++ [
+  config = lib.mkMerge [
+    {
+      warnings =
+        lib.optional
+          (!cfg.enable && (cfg.monitoring.enable || cfg.dashboard.enable || cfg.notifications.enable))
+          "homelab: monitoring, dashboard and notification settings have no effect until homelab.operations.enable = true.";
+    }
+    (mkIf cfg.enable (
+      lib.mkMerge [
+        {
+          homelab.operations.state = fieldDefaults (
+            catalogState
+            // integrationState.entries
+            // lib.optionalAttrs config.services.recyclarr.enable {
+              recyclarr = {
+                paths = [ "/var/lib/recyclarr" ];
+                units = [
+                  "recyclarr.service"
+                  "recyclarr.timer"
+                ]
+                ++ integrationUnits;
+              };
+            }
+            // lib.optionalAttrs cfg.notifications.enable { ntfy = ownState "ntfy-sh"; }
+            // lib.optionalAttrs cfg.monitoring.enable { gatus = ownState "gatus"; }
+          );
+          homelab.operations.endpoints = fieldDefaults catalogEndpoints;
+          homelab.operations.postgresql = fieldDefaults catalogDatabases;
+          environment.etc."homelab/state-inventory.json".source = inventory;
+          environment.etc."homelab/database-exports.json".source = databaseConfig;
+          assertions = [
             {
-              assertion =
-                !(enabled "immich")
-                || lib.any (database: database.database == config.services.immich.database.name) (
-                  builtins.attrValues cfg.postgresql
-                );
-              message = "Immich recovery requires an explicit matching logical PostgreSQL export.";
+              assertion = lib.all pathSafe (
+                lib.concatMap (entry: entry.paths) (builtins.attrValues cfg.state) ++ [ cfg.backup.stagingDir ]
+              );
+              message = "Operations state paths must be dedicated paths outside /nix/store without parent traversal.";
             }
             {
-              assertion =
-                !(enabled "paperless")
-                || cfg.paperlessDatabase == "sqlite"
-                || lib.any (
-                  database: database.database == (config.services.paperless.settings.PAPERLESS_DBNAME or "paperless")
-                ) (builtins.attrValues cfg.postgresql);
-              message = "Paperless using an external database requires an explicit matching logical PostgreSQL export.";
+              assertion = lib.all (entry: entry.paths != [ ] && entry.units != [ ]) (
+                builtins.attrValues cfg.state
+              );
+              message = "Each recovery state entry needs paths and writer units.";
+            }
+            {
+              assertion = lib.all (name: builtins.match "[A-Za-z0-9_-]+" name != null) (
+                builtins.attrNames cfg.state
+              );
+              message = "Recovery state entry names must be safe directory components.";
+            }
+          ];
+        }
+        (mkIf (cfg.backup.job != null) {
+          assertions = [
+            {
+              assertion = cfg.state != { };
+              message = "Recovery integration requires a nonempty state inventory.";
+            }
+            {
+              assertion = config.services.restic.backups.${cfg.backup.job}.user == "root";
+              message = "Recovery staging requires a root-owned Restic job.";
+            }
+            {
+              assertion = lib.all (
+                path:
+                !(lib.hasPrefix "${path}/" "${cfg.backup.stagingDir}/")
+                && !(lib.hasPrefix "${cfg.backup.stagingDir}/" "${path}/")
+              ) (lib.concatMap (entry: entry.paths) (builtins.attrValues cfg.state));
+              message = "Recovery staging and source directories must not overlap.";
             }
           ]
-        );
-        environment.systemPackages = lib.optional (cfg.postgresql != { }) (
-          pkgs.writeShellApplication {
-            name = "homelab-restore-postgresql";
-            runtimeInputs = [
-              pkgs.python3
+          ++ (
+            (lib.mapAttrsToList (name: database: {
+              assertion =
+                builtins.match "[A-Za-z0-9_-]+" name != null
+                && (
+                  if database.local then
+                    config.services.postgresql.enable && database.user == "postgres" && lib.hasPrefix "/" database.host
+                  else
+                    database.passwordFile != null && safeRuntime database.passwordFile
+                );
+              message = "PostgreSQL exports need a safe name and either local PostgreSQL peer authentication or a runtime pgpass file.";
+            }) cfg.postgresql)
+            ++ [
+              {
+                assertion =
+                  !(enabled "immich")
+                  || lib.any (database: database.database == config.services.immich.database.name) (
+                    builtins.attrValues cfg.postgresql
+                  );
+                message = "Backups would miss the Immich database ${config.services.immich.database.name}, which is not on this host. Declare it: homelab.operations.postgresql.immich = { database = \"${config.services.immich.database.name}\"; local = false; host = \"...\"; passwordFile = \"/run/...\"; };";
+              }
+              {
+                assertion =
+                  !(enabled "paperless")
+                  || cfg.paperlessDatabase == "sqlite"
+                  || lib.any (
+                    database: database.database == (config.services.paperless.settings.PAPERLESS_DBNAME or "paperless")
+                  ) (builtins.attrValues cfg.postgresql);
+                message = "Backups would miss the Paperless database, which this module does not create. Declare it as homelab.operations.postgresql.paperless with its database, host and passwordFile, or local = true.";
+              }
+            ]
+          );
+          environment.systemPackages = [
+            (pkgs.writeShellApplication {
+              name = "homelab-restore";
+              runtimeInputs = [
+                pkgs.coreutils
+                pkgs.python3
+                pkgs.systemd
+                pkgs.util-linux
+                postgresPackage
+              ];
+              text = ''
+                exec python3 ${../../scripts/operations}/restore.py ${applicationRestoreConfig} "$@"
+              '';
+            })
+          ]
+          ++ lib.optional (cfg.postgresql != { }) (
+            pkgs.writeShellApplication {
+              name = "homelab-restore-postgresql";
+              runtimeInputs = [
+                pkgs.python3
+                pkgs.systemd
+                pkgs.util-linux
+                postgresPackage
+              ];
+              text = (import ../../lib/render-text.nix) ./scripts/homelab-restore-postgresql.sh {
+                scripts_operations_restore_postgres_py = ../../scripts/operations/restore_postgres.py;
+                inherit inventory;
+                inherit restoreConfig;
+              };
+            }
+          );
+          services.restic.backups.${cfg.backup.job} = {
+            paths = [ staging ];
+            # Each staging copy has new inodes. Without this Restic reads every
+            # file again, however little has changed.
+            extraBackupArgs = [ "--ignore-inode" ];
+          };
+          homelab.profiles.desktop.backgroundUnits = [ "restic-backups-${cfg.backup.job}" ];
+          systemd.services."restic-backups-${cfg.backup.job}" = {
+            path = [
+              pkgs.coreutils
               pkgs.systemd
               pkgs.util-linux
               postgresPackage
             ];
-            text = (import ../../lib/render-text.nix) ./scripts/homelab-restore-postgresql.sh {
-              scripts_operations_restore_postgres_py = ../../scripts/operations/restore_postgres.py;
-              inherit inventory;
-              inherit restoreConfig;
+            preStart = lib.mkAfter (
+              (import ../../lib/render-text.nix) ./scripts/stage-recovery-backup.sh {
+                inherit recovery;
+                inherit inventory;
+                lib_escapeShellArg_staging = lib.escapeShellArg staging;
+                inherit databaseConfig;
+              }
+            );
+            unitConfig.RequiresMountsFor = [
+              cfg.backup.stagingDir
+            ]
+            ++ lib.concatMap (entry: entry.paths) (builtins.attrValues cfg.state);
+            serviceConfig = {
+              UMask = "0077";
+              Nice = mkDefault 10;
+              CPUWeight = mkDefault 25;
+              IOWeight = mkDefault 25;
+              TimeoutStartSec = "infinity";
+              LoadCredential = lib.mapAttrsToList (name: database: "postgres-${name}:${database.passwordFile}") (
+                lib.filterAttrs (_: database: !database.local) cfg.postgresql
+              );
+              ExecStopPost = lib.mkBefore [ "${recovery} cleanup ${inventory} ${staging}" ];
             };
-          }
-        );
-        services.restic.backups.${cfg.backup.job} = {
-          paths = [ staging ];
-        };
-        systemd.services."restic-backups-${cfg.backup.job}" = {
-          path = [
-            pkgs.coreutils
-            pkgs.systemd
-            pkgs.util-linux
-            postgresPackage
-          ];
-          preStart = lib.mkAfter (
-            (import ../../lib/render-text.nix) ./scripts/stage-recovery-backup.sh {
-              inherit recovery;
-              inherit inventory;
-              lib_escapeShellArg_staging = lib.escapeShellArg staging;
-              inherit databaseConfig;
+          };
+          systemd.tmpfiles.rules = [ "d ${cfg.backup.stagingDir} 0700 root root -" ];
+        })
+        (mkIf cfg.pressure.enable {
+          users.groups.${config.homelab.storage.group} = { };
+          assertions = [
+            {
+              assertion = cfg.pressure.resumeBytes > cfg.pressure.pauseBytes;
+              message = "Pressure resumeBytes must exceed pauseBytes for hysteresis.";
             }
-          );
-          unitConfig.RequiresMountsFor = [
-            cfg.backup.stagingDir
-          ]
-          ++ lib.concatMap (entry: entry.paths) (builtins.attrValues cfg.state);
-          serviceConfig = {
-            UMask = "0077";
-            Nice = mkDefault 10;
-            CPUWeight = mkDefault 25;
-            IOWeight = mkDefault 25;
-            TimeoutStartSec = "infinity";
-            LoadCredential = lib.mapAttrsToList (name: database: "postgres-${name}:${database.passwordFile}") (
-              lib.filterAttrs (_: database: !database.local) cfg.postgresql
-            );
-            ExecStopPost = lib.mkBefore [ "${recovery} cleanup ${inventory} ${staging}" ];
-          };
-        };
-        systemd.tmpfiles.rules = [ "d ${cfg.backup.stagingDir} 0700 root root -" ];
-      })
-      (mkIf cfg.pressure.enable {
-        users.groups.${config.homelab.storage.group} = { };
-        assertions = [
-          {
-            assertion = cfg.pressure.resumeBytes > cfg.pressure.pauseBytes;
-            message = "Pressure resumeBytes must exceed pauseBytes for hysteresis.";
-          }
-          {
-            assertion =
-              cfg.pressure.clients != { }
-              && lib.all (
-                name:
-                builtins.elem name [
-                  "qbittorrent"
-                  "sabnzbd"
-                ]
-              ) (builtins.attrNames cfg.pressure.clients);
-            message = "Pressure guard supports nonempty qBittorrent v5 and SABnzbd clients.";
-          }
-          {
-            assertion = lib.all (client: safeRuntime client.credentialsFile) (
-              builtins.attrValues cfg.pressure.clients
-            );
-            message = "Pressure credentials must remain in runtime files outside the Nix store.";
-          }
-        ];
-        systemd.services.homelab-storage-pressure = {
-          description = "Pause owned downloads while media storage is pressured";
-          after = [ "network.target" ];
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${pkgs.python3}/bin/python3 ${../../scripts/operations/pressure.py} ${pressureConfig} /var/lib/homelab-storage-pressure/state.json";
-            LoadCredential = lib.mapAttrsToList (
-              name: client: "${name}:${client.credentialsFile}"
-            ) cfg.pressure.clients;
-            StateDirectory = "homelab-storage-pressure";
-            StateDirectoryMode = "0700";
-            DynamicUser = true;
-            SupplementaryGroups = [ config.homelab.storage.group ];
-            UMask = "0077";
-            NoNewPrivileges = true;
-            ProtectSystem = "strict";
-            ProtectHome = true;
-            PrivateTmp = true;
-            ProtectKernelTunables = true;
-            ProtectKernelModules = true;
-            ProtectControlGroups = true;
-            RestrictAddressFamilies = [
-              "AF_UNIX"
-              "AF_INET"
-              "AF_INET6"
-            ];
-            TimeoutStartSec = "2min";
-          };
-        };
-        systemd.timers.homelab-storage-pressure = {
-          wantedBy = [ "timers.target" ];
-          timerConfig = {
-            OnBootSec = "1min";
-            OnUnitInactiveSec = "1min";
-          };
-        };
-      })
-      (mkIf cfg.monitoring.enable {
-        services.gatus = {
-          enable = true;
-          openFirewall = mkDefault false;
-          settings = {
-            web = {
-              address = mkDefault "127.0.0.1";
-              port = mkDefault 8085;
+            {
+              assertion =
+                cfg.pressure.clients != { }
+                && lib.all (
+                  name:
+                  builtins.elem name [
+                    "qbittorrent"
+                    "sabnzbd"
+                  ]
+                ) (builtins.attrNames cfg.pressure.clients);
+              message = "Pressure guard supports nonempty qBittorrent v5 and SABnzbd clients.";
+            }
+            {
+              assertion = lib.all (client: safeRuntime client.credentialsFile) (
+                builtins.attrValues cfg.pressure.clients
+              );
+              message = "Pressure credentials must remain in runtime files outside the Nix store.";
+            }
+          ];
+          systemd.services.homelab-storage-pressure = {
+            description = "Pause owned downloads while media storage is pressured";
+            after = [
+              "network.target"
+            ]
+            ++ map (name: "${name}.service") (builtins.attrNames cfg.pressure.clients);
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${pkgs.python3}/bin/python3 ${../../scripts/operations/pressure.py} ${pressureConfig} /var/lib/homelab-storage-pressure/state.json";
+              LoadCredential = lib.mapAttrsToList (
+                name: client: "${name}:${client.credentialsFile}"
+              ) cfg.pressure.clients;
+              StateDirectory = "homelab-storage-pressure";
+              StateDirectoryMode = "0700";
+              DynamicUser = true;
+              SupplementaryGroups = [ config.homelab.storage.group ];
+              UMask = "0077";
+              NoNewPrivileges = true;
+              ProtectSystem = "strict";
+              ProtectHome = true;
+              PrivateTmp = true;
+              ProtectKernelTunables = true;
+              ProtectKernelModules = true;
+              ProtectControlGroups = true;
+              RestrictAddressFamilies = [
+                "AF_UNIX"
+                "AF_INET"
+                "AF_INET6"
+              ];
+              TimeoutStartSec = "2min";
+              # A run every minute would write four lines of routine state at
+              # info. The manager reports a failure at notice and above, so
+              # notice is the highest threshold that keeps all of it.
+              # Everything the script prints is a failure, so its output is
+              # logged as one.
+              LogLevelMax = mkDefault "notice";
+              SyslogLevel = mkDefault "err";
             };
-            endpoints = lib.mapAttrsToList (name: endpoint: {
-              inherit name;
-              inherit (endpoint) conditions;
-              url = endpoint.healthUrl;
-              interval = "1m";
-              alerts = map (type: { inherit type; }) cfg.monitoring.alerts;
-            }) (lib.filterAttrs (_: endpoint: endpoint.monitor) endpoints);
           };
-        };
-      })
-      (mkIf cfg.notifications.enable {
-        assertions = [
-          {
-            assertion = safeRuntime cfg.notifications.environmentFile;
-            message = "ntfy credentials must be supplied at runtime outside the Nix store.";
-          }
-        ];
-        services.ntfy-sh = {
-          enable = true;
-          environmentFile = cfg.notifications.environmentFile;
-          settings = {
-            base-url = mkDefault "http://127.0.0.1:2586";
-            # Prefer the private IPv4 listener over nixpkgs' default IPv6
-            # listener, while allowing a consuming host to choose another bind.
-            listen-http = lib.mkOverride 900 "127.0.0.1:2586";
-            auth-default-access = "deny-all";
-            enable-signup = false;
-            cache-duration = mkDefault "24h";
-            attachment-total-size-limit = mkDefault "100M";
-            attachment-file-size-limit = mkDefault "5M";
+          systemd.timers.homelab-storage-pressure = {
+            wantedBy = [ "timers.target" ];
+            timerConfig = {
+              OnBootSec = "1min";
+              OnUnitInactiveSec = "1min";
+            };
           };
-        };
-      })
-    ]
-  );
+        })
+        (mkIf cfg.monitoring.enable {
+          services.gatus = {
+            enable = true;
+            openFirewall = mkDefault false;
+            settings = {
+              web = {
+                address = mkDefault "127.0.0.1";
+                port = mkDefault 8085;
+              };
+              endpoints = lib.mapAttrsToList (name: endpoint: {
+                inherit name;
+                inherit (endpoint) conditions;
+                url = endpoint.healthUrl;
+                interval = "1m";
+                alerts = map (type: { inherit type; }) cfg.monitoring.alerts;
+              }) (lib.filterAttrs (_: endpoint: endpoint.monitor) endpoints);
+            };
+          };
+          # Gatus writes a line for every probe at INFO. Results stay in its
+          # interface, its alerts and the health endpoint. Remove once Gatus
+          # logs state changes only.
+          systemd.services.gatus.environment.GATUS_LOG_LEVEL = mkDefault "WARN";
+        })
+        (mkIf cfg.notifications.enable {
+          assertions = [
+            {
+              assertion = safeRuntime cfg.notifications.environmentFile;
+              message = "ntfy credentials must be supplied at runtime outside the Nix store.";
+            }
+          ];
+          services.ntfy-sh = {
+            enable = true;
+            environmentFile = cfg.notifications.environmentFile;
+            settings = {
+              base-url = mkDefault "http://127.0.0.1:2586";
+              # Prefer the private IPv4 listener over nixpkgs' default IPv6
+              # listener, while allowing a consuming host to choose another bind.
+              listen-http = lib.mkOverride 900 "127.0.0.1:2586";
+              auth-default-access = "deny-all";
+              enable-signup = false;
+              cache-duration = mkDefault "24h";
+              attachment-total-size-limit = mkDefault "100M";
+              attachment-file-size-limit = mkDefault "5M";
+            };
+          };
+        })
+      ]
+    ))
+  ];
 }

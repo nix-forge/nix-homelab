@@ -7,12 +7,13 @@
 let
   cfg = config.homelab.networkPolicy;
   allowed = [
-    "127.0.0.0/8"
+    # Not all of 127.0.0.0/8, which includes the host resolver at 127.0.0.53.
+    "127.0.0.1/32"
     "::1/128"
     "${config.homelab.vpn.namespace.bindAddress}/32"
   ];
   noHostDnsResolv = pkgs.writeText "homelab-no-host-dns-resolv.conf" "nameserver 127.0.0.2\n";
-  noHostDnsNsswitch = pkgs.writeText "homelab-no-host-dns-nsswitch.conf" "hosts: files dns\n";
+  noHostDnsNsswitch = pkgs.writeText "homelab-no-host-dns-nsswitch.conf" "hosts: files\n";
   addressFamilies = lib.mkAfter [
     "AF_INET"
     "AF_INET6"
@@ -43,17 +44,24 @@ let
     IPAddressDeny = [ "any" ];
     IPAddressAllow = allowed;
     RestrictAddressFamilies = addressFamilies;
+    # The sockets of nscd, systemd-resolved, Avahi and D-Bus can all make this
+    # host look up a name, and each is replaced when its owner restarts. An empty
+    # /run of the service's own holds none of them, now or later. systemd still
+    # adds the credentials and runtime directories of the service itself.
+    TemporaryFileSystem = [ "/run:ro" ];
     BindReadOnlyPaths = [
-      "${noHostDnsResolv}:/etc/resolv.conf"
       "${noHostDnsNsswitch}:/etc/nsswitch.conf"
-    ];
-    InaccessiblePaths = [
-      "-/run/systemd/resolve/io.systemd.Resolve"
-      "-/run/systemd/resolve/io.systemd.Resolve.Monitor"
-      "-/run/nscd"
-      "-/run/dbus/system_bus_socket"
-      "-/var/run/dbus/system_bus_socket"
-    ];
+    ]
+    ++ (
+      # /etc/resolv.conf of systemd-resolved is a symlink into /run.
+      if config.services.resolved.enable then
+        map (name: "${noHostDnsResolv}:/run/systemd/resolve/${name}") [
+          "resolv.conf"
+          "stub-resolv.conf"
+        ]
+      else
+        [ "${noHostDnsResolv}:/etc/resolv.conf" ]
+    );
   };
   effective = name: config.systemd.services.${name}.serviceConfig;
   sameAllowed =
@@ -71,7 +79,7 @@ in
     localOnlyServices = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
-      description = "Selected services limited to loopback and the homelab host link, without host DNS access.";
+      description = "Selected services limited to loopback and the homelab host link, without host DNS access. They get an empty /run; bind a socket they need with `serviceConfig.BindReadOnlyPaths`.";
     };
   };
 
@@ -98,9 +106,7 @@ in
         (effective name).IPAddressDeny == localOnly.IPAddressDeny
         && sameAllowed (effective name) localOnly
         && lib.all (path: builtins.elem path (effective name).BindReadOnlyPaths) localOnly.BindReadOnlyPaths
-        && lib.all (
-          path: builtins.elem path (effective name).InaccessiblePaths
-        ) localOnly.InaccessiblePaths;
+        && (effective name).TemporaryFileSystem == localOnly.TemporaryFileSystem;
       message = "${name} must block direct Internet and host DNS access; only local API links are allowed.";
     }) cfg.localOnlyServices;
 

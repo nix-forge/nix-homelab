@@ -4,7 +4,129 @@ import json
 import os
 from pathlib import Path
 
-from common import ConfigurationError, merge, password_fingerprint
+from common import (
+    APIError,
+    APIUnavailableError,
+    ConfigurationError,
+    merge,
+    password_fingerprint,
+)
+
+# Placeholder which the applications return instead of a stored secret.
+MASK = "********"
+# The application contacts the other side of these before it stores them.
+TESTED_ENDPOINTS = {
+    "applications",
+    "downloadclient",
+    "importlist",
+    "indexer",
+    "indexerproxy",
+    "notification",
+}
+RELEASE_PROFILE_DEFAULTS = {
+    "enabled": True,
+    "required": [],
+    "ignored": [],
+    "indexerId": 0,
+    "tags": [],
+}
+
+
+class ConnectionTestError(APIUnavailableError):
+    """An application could not reach the service it was asked to use."""
+
+
+def save_resource(client, method, path, endpoint, values):
+    """Store one resource, and retry later when its connection test failed.
+
+    Returns:
+        The resource as the application stored it.
+
+    Raises:
+        ConnectionTestError: The other side may not be reachable yet.
+        APIError: The application refused the values.
+
+    """
+    if endpoint not in TESTED_ENDPOINTS:
+        return client.request(method, path, values)
+    try:
+        return client.request(method, path, values, timeout=90)
+    except APIError as error:
+        if error.status != 400:
+            raise
+        raise ConnectionTestError(
+            f"The connection test of {endpoint} {values.get('name')!r} failed"
+        ) from None
+
+
+def refuse_torrent_redirects(client, prefix, dry_run):
+    """Have Prowlarr fetch torrent files itself, over its own connection.
+
+    Returns:
+        The number of changed search sources.
+
+    """
+    changed = [
+        source
+        for source in client.request("GET", prefix + "indexer")
+        if source.get("protocol") == "torrent" and source.get("redirect")
+    ]
+    for source in changed:
+        if not dry_run:
+            client.request(
+                "PUT",
+                f"{prefix}indexer/{source['id']}?forceSave=true",
+                {**source, "redirect": False},
+                timeout=60,
+            )
+    return len(changed)
+
+
+def refuse_dangerous_downloads(client, prefix, dry_run):
+    """Fail downloads that hold programs, unless a source has its own choice.
+
+    Returns:
+        The number of changed search sources.
+
+    """
+    changed = 0
+    for source in client.request("GET", prefix + "indexer"):
+        field = next(
+            (item for item in source["fields"] if item["name"] == "failDownloads"), None
+        )
+        if field is None or field.get("value"):
+            continue
+        changed += 1
+        # Executables, and other files that can run code.
+        field["value"] = [0, 1]
+        if not dry_run:
+            client.request(
+                "PUT",
+                f"{prefix}indexer/{source['id']}?forceSave=true",
+                source,
+                timeout=60,
+            )
+    return changed
+
+
+def apply_source_rules(client, prefix, config, *, dry_run):
+    """Apply the rules that hold for every search source, declared or not.
+
+    Returns:
+        The number of changed search sources.
+
+    """
+    settings = config.get("settings", {})
+    changed = 0
+    # Bootstrap mode keeps existing sources, but never one that leaves the VPN.
+    if settings.get("refuseTorrentRedirects"):
+        changed += refuse_torrent_redirects(client, prefix, dry_run)
+    if settings.get("refuseDangerousDownloads") and config["mode"] != "bootstrap":
+        changed += refuse_dangerous_downloads(client, prefix, dry_run)
+    return changed
+
+
+SOURCE_RULES = {"refuseDangerousDownloads", "refuseTorrentRedirects"}
 
 
 def save_secret_state(path, state):
@@ -20,27 +142,111 @@ def save_secret_state(path, state):
     temporary.replace(path)
 
 
+def mask_unchanged_secret(state_key, current_value, declared, secret_state):
+    """Compare a declared value with one the application returns only as a mask.
+
+    Returns:
+        The value to compare with the application, and the fingerprint to record
+        after a successful write, or None when the application returned no mask.
+
+    """
+    if current_value != MASK or not isinstance(declared, str):
+        return declared, None
+    known = secret_state.get(state_key)
+    digest = password_fingerprint(declared, known)
+    return (MASK if digest == known else declared), digest
+
+
 def mask_unchanged_secrets(endpoint, current, values, comparable, secret_state):
     fingerprints = {}
     current_fields = {
         field["name"]: field.get("value") for field in current.get("fields", [])
     }
-    for field_name, secret_value in values.get("fields", {}).items():
-        if field_name not in {"apiKey", "password"} or not isinstance(
-            secret_value, str
-        ):
+    declared = values.get("fields", {})
+    for field in comparable.get("fields", []):
+        name = field["name"]
+        if name not in declared:
             continue
-        if current_fields.get(field_name) != "********":
-            continue
-        state_key = f"{endpoint}/{current['id']}/{field_name}"
-        digest = password_fingerprint(secret_value, secret_state.get(state_key))
-        fingerprints[state_key] = digest
-        if secret_state.get(state_key) == digest:
-            for field in comparable["fields"]:
-                if field["name"] == field_name:
-                    field["value"] = "********"
-                    break
+        state_key = f"{endpoint}/{current['id']}/{name}"
+        field["value"], digest = mask_unchanged_secret(
+            state_key, current_fields.get(name), declared[name], secret_state
+        )
+        if digest is not None:
+            fingerprints[state_key] = digest
     return fingerprints
+
+
+def record_masked_secrets(  # ruff: ignore[too-many-arguments, too-many-positional-arguments] - One write's inputs and result.
+    path, secret_state, endpoint, values, saved, fingerprints
+):
+    """Remember what was written, including fields first masked in the response."""
+    if isinstance(saved, dict) and "id" in saved:
+        fingerprints = {
+            **mask_unchanged_secrets(
+                endpoint, saved, values, merge({}, saved), secret_state
+            ),
+            **fingerprints,
+        }
+    if fingerprints:
+        secret_state.update(fingerprints)
+        save_secret_state(path, secret_state)
+
+
+def named_objects(objects, endpoint, key, name):
+    """Find objects by identity; Arr applications store tag labels in lower case.
+
+    Returns:
+        Exact matches, or tags that differ from the declared label only in case.
+
+    """
+    matches = [item for item in objects if item.get(key) == name]
+    if not matches and endpoint == "tag" and isinstance(name, str):
+        matches = [
+            item
+            for item in objects
+            if str(item.get(key, "")).casefold() == name.casefold()
+        ]
+    return matches
+
+
+def planned_identity(endpoint, name):
+    return endpoint, name.casefold() if endpoint == "tag" else name
+
+
+def named_fields(fields):
+    """Accept the application's own `[{name, value}]` form of provider fields.
+
+    Returns:
+        Declared provider values by field name.
+
+    """
+    if isinstance(fields, list):
+        return {field["name"]: field.get("value") for field in fields}
+    return fields
+
+
+def release_profile_values(kind, objects, values):
+    """Normalize release profiles, which have no provider schema to start from.
+
+    Returns:
+        Declared values with term lists in the form the application returns.
+
+    Raises:
+        ConfigurationError: The application cannot identify profiles by name.
+
+    """
+    if kind not in {"sonarr", "radarr"} or any(
+        "name" not in profile for profile in objects
+    ):
+        raise ConfigurationError(
+            "Named release profiles are only supported by Sonarr and Radarr"
+        )
+    return {
+        key: [term.strip() for term in value.split(",") if term.strip()]
+        if key in {"required", "ignored"} and isinstance(value, str)
+        else value
+        for key, value in values.items()
+    }
 
 
 def resolve_arr_lookups(client, prefix, value, planned=None, dependencies=None):
@@ -58,13 +264,13 @@ def resolve_arr_lookups(client, prefix, value, planned=None, dependencies=None):
                 raise ConfigurationError("Unsupported named resource lookup")
             candidates = client.request("GET", prefix + spec["endpoint"])
             key = "label" if spec["endpoint"] == "tag" else "name"
-            matches = [item for item in candidates if item.get(key) == spec["name"]]
+            matches = named_objects(candidates, spec["endpoint"], key, spec["name"])
             if len(matches) != 1:
                 dependency = {"endpoint": spec["endpoint"], "name": spec["name"]}
                 if (
                     not matches
                     and planned is not None
-                    and (spec["endpoint"], spec["name"]) in planned
+                    and planned_identity(spec["endpoint"], spec["name"]) in planned
                 ):
                     if dependencies is not None and dependency not in dependencies:
                         dependencies.append(dependency)
@@ -147,14 +353,29 @@ def reconcile_arr(client, config, dry_run):
         ):
             raise ConfigurationError("Arr does not expose host proxy settings")
         desired = merge(current, fields)
-        if desired == current:
+        state_key = "config/host/proxyPassword"
+        compared, digest = mask_unchanged_secret(
+            state_key, current["proxyPassword"], fields["proxyPassword"], secret_state
+        )
+        if {**desired, "proxyPassword": compared} == current:
             counts["unchanged"] += 1
         else:
             counts["updated"] += 1
             if not dry_run:
-                client.request(
+                saved = client.request(
                     "PUT", prefix + "config/host/" + str(current["id"]), desired
                 )
+                if digest is None and isinstance(saved, dict):
+                    # The first password is masked only from this response on.
+                    _, digest = mask_unchanged_secret(
+                        state_key,
+                        saved.get("proxyPassword"),
+                        fields["proxyPassword"],
+                        secret_state,
+                    )
+                if digest is not None:
+                    secret_state[state_key] = digest
+                    save_secret_state(state_path, secret_state)
     allowed = {
         "rootfolder",
         "downloadclient",
@@ -166,13 +387,15 @@ def reconcile_arr(client, config, dry_run):
         "delayprofile",
         "notification",
         "remotepathmapping",
+        "importlist",
+        "releaseprofile",
     }
     planned = set()
     dependencies = []
     settings = {
         name: value
         for name, value in config.get("settings", {}).items()
-        if name != "hostProxy"
+        if name not in SOURCE_RULES and name != "hostProxy"
     }
     media_fields = {
         "recycleBin": str,
@@ -324,12 +547,17 @@ def reconcile_arr(client, config, dry_run):
             counts["updated"] += 1
             if not dry_run:
                 client.request("PUT", endpoint, desired)
+    # First, so that no failure below can leave a source on the home connection.
+    counts["updated"] += apply_source_rules(client, prefix, config, dry_run=dry_run)
+    untested = []
     for resource in config.get("resources", []):
         endpoint = resource["endpoint"]
         if endpoint not in allowed:
             raise ConfigurationError("Unsupported resource endpoint")
         if endpoint == "indexerproxy" and config["kind"] != "prowlarr":
             raise ConfigurationError("Indexer proxies are only supported by Prowlarr")
+        if endpoint == "importlist" and config["kind"] == "prowlarr":
+            raise ConfigurationError("Import lists are not supported by Prowlarr")
         match = resource["match"]
         if not match or not set(match).issubset({"name", "path", "label"}):
             raise ConfigurationError("A stable name, path or label is required")
@@ -340,16 +568,23 @@ def reconcile_arr(client, config, dry_run):
             planned if dry_run else None,
             dependencies,
         )
+        if "fields" in values:
+            values["fields"] = named_fields(values["fields"])
         objects = client.request("GET", prefix + endpoint)
-        candidates = [
-            obj for obj in objects if all(obj.get(k) == v for k, v in match.items())
-        ]
+        if endpoint == "releaseprofile":
+            values = release_profile_values(config["kind"], objects, values)
+        candidates = objects
+        for key, value in match.items():
+            candidates = named_objects(candidates, endpoint, key, value)
         if len(candidates) > 1:
             raise ConfigurationError("Ambiguous resource identity")
         current = candidates[0] if candidates else None
         if current and config["mode"] == "bootstrap":
             counts["unchanged"] += 1
             continue
+        if current and endpoint == "tag" and "label" in match:
+            # Keep the stored spelling so a label's case never causes a rewrite.
+            values["label"] = current["label"]
         if (
             current
             and "implementation" in values
@@ -358,7 +593,9 @@ def reconcile_arr(client, config, dry_run):
             raise ConfigurationError(
                 "Existing provider implementation cannot be replaced"
             )
-        template = current or {}
+        template = current or (
+            RELEASE_PROFILE_DEFAULTS if endpoint == "releaseprofile" else {}
+        )
         if not current and "implementation" in values:
             schemas = client.request("GET", prefix + endpoint + "/schema")
             candidates = [
@@ -392,26 +629,43 @@ def reconcile_arr(client, config, dry_run):
         elif current:
             counts["updated"] += 1
             if not dry_run:
-                client.request(
-                    "PUT",
-                    prefix + endpoint + "/" + str(current["id"]),
-                    desired,
-                    timeout=60
-                    if config["kind"] == "prowlarr" and endpoint == "applications"
-                    else 15,
+                try:
+                    saved = save_resource(
+                        client,
+                        "PUT",
+                        prefix + endpoint + "/" + str(current["id"]),
+                        endpoint,
+                        desired,
+                    )
+                except ConnectionTestError as error:
+                    untested.append(str(error))
+                    continue
+                record_masked_secrets(
+                    state_path, secret_state, endpoint, values, saved, fingerprints
                 )
-                if fingerprints:
-                    secret_state.update(fingerprints)
-                    save_secret_state(state_path, secret_state)
         else:
             counts["created"] += 1
             desired.pop("id", None)
             if not dry_run:
-                client.request("POST", prefix + endpoint, desired)
+                try:
+                    created = save_resource(
+                        client, "POST", prefix + endpoint, endpoint, desired
+                    )
+                except ConnectionTestError as error:
+                    untested.append(str(error))
+                    continue
+                record_masked_secrets(
+                    state_path, secret_state, endpoint, values, created, {}
+                )
             else:
                 identity = match.get("name", match.get("label"))
                 if identity is not None:
-                    planned.add((endpoint, identity))
+                    planned.add(planned_identity(endpoint, identity))
+    if (counts["created"] or counts["updated"]) and not dry_run:
+        counts["updated"] += apply_source_rules(client, prefix, config, dry_run=False)
+    if untested:
+        # The rest is in place. Another run tries these again.
+        raise APIUnavailableError("; ".join(untested))
     if dependencies:
         counts["plannedDependencies"] = dependencies
     return counts

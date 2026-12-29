@@ -5,6 +5,7 @@
   ...
 }:
 let
+  postgresqlUnits = import ../lib/postgresql-units.nix;
   selectedPostgresSocket = (import ../lib/postgresql-socket.nix) lib config.services.postgresql.settings;
   postgresSocket =
     if selectedPostgresSocket == null then "/run/postgresql" else selectedPostgresSocket;
@@ -114,14 +115,8 @@ in
     systemd.services = {
       homelab-arr-postgresql = {
         description = "Assign each Arr log database to its unprivileged owner";
-        after = [
-          "postgresql.service"
-          "postgresql-setup.service"
-        ];
-        requires = [
-          "postgresql.service"
-          "postgresql-setup.service"
-        ];
+        after = postgresqlUnits;
+        requires = postgresqlUnits;
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
@@ -141,6 +136,9 @@ in
     // lib.genAttrs apps (name: {
       after = [ "homelab-arr-postgresql.service" ];
       requires = [ "homelab-arr-postgresql.service" ];
+      # Isolated services have their own /run. A PostgreSQL restart recreates
+      # this directory, and `requires` then restarts the service as well.
+      serviceConfig.BindReadOnlyPaths = [ postgresSocket ];
       serviceConfig.ExecStartPre = lib.mkIf (!(builtins.elem name cfg.migratedServices)) (
         lib.mkBefore [
           (pkgs.writeShellScript "${name}-refuse-implicit-migration" (

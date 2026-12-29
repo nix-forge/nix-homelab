@@ -13,7 +13,9 @@ let
       raw = config.services.${name}.settings.server.urlbase or "";
     in
     if raw == "" || raw == "/" then "" else "/${lib.removeSuffix "/" (lib.removePrefix "/" raw)}";
-  arrUrl = name: "http://127.0.0.1:${toString (arrPort name)}${arrBase name}";
+  # Follows an application into the VPN and out of it.
+  endpoint = name: config.homelab.catalog.${name}.endpoint;
+  arrUrl = name: (endpoint name).url;
   mediaPolicy =
     name:
     {
@@ -89,11 +91,7 @@ let
     sabnzbd = {
       type = "sabnzbd";
       name = "SABnzbd";
-      host =
-        if config.homelab.apps.sabnzbd.vpn.enable then
-          config.homelab.vpn.namespace.bindAddress
-        else
-          "127.0.0.1";
+      host = (endpoint "sabnzbd").address;
       port = config.homelab.apps.sabnzbd.port;
       apiKeyFile = secret "sabnzbd-api-key";
       after = [ "sabnzbd.service" ];
@@ -173,7 +171,7 @@ in
         };
       };
       prowlarr = {
-        url = arrUrl "prowlarr";
+        inherit (config.homelab.catalog.prowlarr.endpoint) url;
         apiKeyFile = api "prowlarr";
         installApiKey = true;
         mode = "managed";
@@ -264,7 +262,7 @@ in
       enable = true;
       services = {
         bazarr = {
-          url = "http://127.0.0.1:${toString config.services.bazarr.settings.general.port}";
+          inherit (endpoint "bazarr") url;
           apiKeyFile = api "bazarr";
           installApiKey = true;
           mode = "managed";
@@ -300,16 +298,15 @@ in
               disable_all_providers_ssl_verify = false;
             };
             sonarr = {
-              ip = "127.0.0.1";
+              ip = (endpoint "sonarr").address;
               port = arrPort "sonarr";
               base_url = arrBase "sonarr";
               apikey = reference (api "sonarr");
               only_monitored = true;
               series_sync = 60;
-              episodes_sync = 60;
             };
             radarr = {
-              ip = "127.0.0.1";
+              ip = (endpoint "radarr").address;
               port = arrPort "radarr";
               base_url = arrBase "radarr";
               apikey = reference (api "radarr");

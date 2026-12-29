@@ -108,10 +108,6 @@ in
         message = "slskd requires VPN confinement unless homelab.apps.slskd.vpn.allowUnconfined is explicitly enabled.";
       }
       {
-        assertion = !cfg.vpn.enable || vpn.enable;
-        message = "VPN-confined slskd requires homelab.vpn.enable.";
-      }
-      {
         assertion = !cfg.vpn.allowInbound || cfg.vpn.enable;
         message = "slskd peer ingress requires VPN confinement and provider port forwarding.";
       }
@@ -121,10 +117,10 @@ in
           || (
             config.systemd.services.slskd.vpn.enable
             && config.systemd.services.slskd.vpn.namespace == vpn.namespace.name
-            && config.services.vpnConfinement.namespaces.${vpn.namespace.name}.servicePolicy == "enforced"
-            && config.services.vpnConfinement.namespaces.${vpn.namespace.name}.dns.mode == "strict"
-            && !config.services.vpnConfinement.namespaces.${vpn.namespace.name}.dns.allowHostResolverIPC
-            && config.services.vpnConfinement.namespaces.${vpn.namespace.name}.wireguard.endpointPinning.enable
+            && config.services.wyrmhole.namespaces.${vpn.namespace.name}.servicePolicy == "enforced"
+            && config.services.wyrmhole.namespaces.${vpn.namespace.name}.dns.mode == "strict"
+            && !config.services.wyrmhole.namespaces.${vpn.namespace.name}.dns.allowHostResolverIPC
+            && config.services.wyrmhole.namespaces.${vpn.namespace.name}.wireguard.endpointPinning.enable
           );
         message = "slskd requires the enforced VPN service policy, strict tunnel DNS and a pinned WireGuard endpoint.";
       }
@@ -220,10 +216,6 @@ in
         downloads
         incomplete
       ];
-      vpn = {
-        inherit (cfg.vpn) enable;
-        namespace = vpn.namespace.name;
-      };
       serviceConfig = {
         ExecStartPre = [ "${checkCredentials}/bin/homelab-slskd-check-credentials" ];
         SupplementaryGroups = [ cfg.downloadGroup ];
@@ -236,9 +228,6 @@ in
     users.users = lib.mkIf config.homelab.apps.lidarr.enable {
       ${config.services.lidarr.user}.extraGroups = [ cfg.downloadGroup ];
     };
-    homelab.vpn = lib.mkIf cfg.vpn.enable {
-      namespace.hostIngressPorts.tcp = [ cfg.webPort ];
-      inboundPorts.tcp = lib.mkIf cfg.vpn.allowInbound [ cfg.peerPort ];
-    };
+    homelab.vpn.inboundPorts.tcp = lib.mkIf (cfg.vpn.enable && cfg.vpn.allowInbound) [ cfg.peerPort ];
   };
 }

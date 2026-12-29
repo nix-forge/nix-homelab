@@ -5,6 +5,7 @@
   ...
 }:
 let
+  site = config.homelab.catalog.freshrss.web;
   cfg = config.homelab.optional.freshrss;
   enabled = config.homelab.optional.apps.freshrss.enable;
   native = config.services.freshrss;
@@ -162,7 +163,7 @@ in
       defaultUser = if fileUsername then "" else cfg.username;
       passwordFile = "/run/credentials/freshrss-config.service/news-password";
       database.type = "sqlite";
-      baseUrl = lib.mkDefault localUrl;
+      baseUrl = lib.mkDefault (if site.publicUrl == null then localUrl else site.publicUrl);
       virtualHost = lib.mkDefault "homelab-freshrss-internal";
     };
     services.nginx.virtualHosts.${native.virtualHost} = {
@@ -229,7 +230,7 @@ in
       };
       homelab-freshrss-bootstrap = {
         description = "Set FreshRSS reading preferences and curated starter subscriptions";
-        wantedBy = [ "multi-user.target" ];
+        wantedBy = [ "homelab-deferred.target" ];
         requires = [ "freshrss-config.service" ];
         after = [ "freshrss-config.service" ];
         serviceConfig = {

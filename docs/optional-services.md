@@ -56,11 +56,10 @@ output, preserving original seed data. Pinchflat can write its videos output.
 Cross-seed needs a writable media mount to create hardlinks; it therefore has
 broader media write access than a reader. Keep its API credential private.
 
-Services receive lower CPU and IO weights and Nice 10. These are scheduling
-preferences, not guaranteed memory or throughput limits. Unpackerr extracts one
+Services nobody waits for receive lower CPU and IO weights and Nice 10; readers
+and household applications keep the defaults. These are scheduling preferences, not guaranteed memory or throughput limits. Unpackerr extracts one
 archive at a time, Shelfmark's example permits one simultaneous download,
-Pinchflat limits each yt-dlp queue to one worker, and Paperless runs one OCR
-worker with one thread. FlareSolverr has a 1 GiB memory pressure threshold and 2
+and Pinchflat limits each yt-dlp queue to one worker. FlareSolverr has a 1 GiB memory pressure threshold and 2
 GiB hard limit. Adjust native systemd settings against observed workloads.
 
 ## Karakeep
@@ -124,7 +123,7 @@ allowing loopback for its database-independent local integrations and DNS stub.
 Publisher feeds should use public HTTPS endpoints.
 
 By default, `homelab-miniflux-credentials.service` generates a random first-run
-administrator password in `/var/lib/homelab-miniflux/admin.env`. Hosts that
+administrator password. `sudo homelab-credentials miniflux` shows it. Hosts that
 manage the account separately can set
 `homelab.optional.miniflux.adminCredentialsFile` to a private runtime
 EnvironmentFile with `ADMIN_USERNAME` and `ADMIN_PASSWORD`. The desktop host
@@ -262,7 +261,10 @@ homelab.optional.quality = {
 };
 ```
 
-Recyclarr creates `Homelab 1080p`, allowing remux, Blu-ray and WEB sources.
+Recyclarr creates `Homelab 1080p`, allowing Blu-ray and WEB sources. Set
+`allowRemux = true` to accept untouched disc copies as well. Without it, existing
+remux files are kept but no new ones are downloaded. The separate anime profile
+follows the guide and always accepts them.
 Set `enable2160p = true` to add `Homelab 2160p`, which ranks all admitted 2160p
 sources above their 1080p fallbacks. Within each resolution, remux ranks above
 Blu-ray encodes, then WEB-DL/WEBRip. Both profiles allow upgrades through their
@@ -348,7 +350,7 @@ its mixed-device policy.
 | autobrr      | Loopback listener, runtime API credentials, lower background priority                                                                                        | Create an administrator, add the actual announcement network/indexers and downloader credentials, then a filter with explicit categories, size limit and daily download limit. Use a permitted test announcement to verify its action and duplicate rejection. |
 | cross-seed   | Loopback API, generated package defaults, strict matching, hardlinks, client injection with rechecking, 60-second search delay, daily search and hourly RSS | Supply runtime JSON containing API key, torrent client connection and actual per-indexer Torznab URLs. Confirm an injected fixture shares an inode with its original and leaves the original untouched.                                                        |
 | Unpackerr    | One extraction, three retries, one-minute start and five-minute retry delays, shared-group output permissions, runtime Arr credentials and torrent-only polling in the example | Enable only the manager entries you use. Verify archive extraction, Arr import and cleanup with a disposable fixture. Original archives are retained.                                                                                              |
-| FlareSolverr | Loopback endpoint, closed firewall, bounded browser memory/tasks                                                                                            | Assign only indexers that require it; verify browser egress follows the intended VPN route. No authentication is supplied by this endpoint.                                                                                                                    |
+| FlareSolverr | Loopback endpoint, closed firewall, bounded browser memory/tasks                                                                                            | Assign only indexers that require it. It uses the VPN when one is enabled. No authentication is supplied by this endpoint.                                                                                                                                     |
 
 Use the [autobrr API recipe](autobrr.md) to reconcile named downloader
 connections and bounded filters after supplying provider account inputs.
@@ -362,12 +364,13 @@ the user-owned secret catalog, never in a tracked Nix file:
   "torrentClients": [
     "qbittorrent:http://<user>:<url-encoded-password>@<host-accessible-qbittorrent-address>:8081"
   ],
-  "torznab": ["http://127.0.0.1:9696/<indexer-id>/api?apikey=<prowlarr-key>"]
+  "torznab": ["<prowlarr-address>/<indexer-id>/api?apikey=<prowlarr-key>"]
 }
 ```
 
-Use the host-accessible downloader endpoint configured by vpn-confinement; port
-`8081` is the module default, not an assertion about your namespace forwarding.
+`homelab.catalog.prowlarr.endpoint.url` and `homelab.catalog.qbittorrent.endpoint.url`
+hold both addresses. They differ from `127.0.0.1` for an application inside the
+VPN, and port `8081` is only the default.
 A Prowlarr base API URL without the indexer ID is not a Torznab endpoint. Keep
 both original downloads and cross-seed links on the same filesystem. Search
 rates must also respect each provider's rules.
@@ -380,9 +383,8 @@ establish automatic normalization of arbitrary archive permissions.
 
 [Unpackerr configuration](https://unpackerr.zip/docs/install/configuration/).
 
-The module does not silently route these tools through a VPN. Their outbound
-requests and local API connections differ. Configure the required namespace or
-proxy using [the VPN contract](vpn.md), then test success and tunnel failure. Do
+autobrr, cross-seed, FlareSolverr, Shelfmark and Sonarr Anime follow
+`homelab.vpn.enable`; see [VPN privacy](vpn.md). Unpackerr only talks to the library managers. Do
 not use Shelfmark's container startup scripts to create a second VPN policy.
 
 ## Books and channel archives
@@ -452,10 +454,9 @@ thumbnail policy, and test a photo upload, download and album permissions.
 Backup both originals and PostgreSQL, then restore into an isolated instance. A
 successful database dump alone does not prove photo recovery.
 
-Paperless's runtime environment must include the deployment's
-`PAPERLESS_SECRET_KEY`; its separate password file supplies the administrator
-password. OCR defaults to English, skips existing text and uses one worker and
-one thread. Configure the document language explicitly if different. Add an
+Paperless creates its own secret key, and `sudo homelab-credentials paperless`
+shows its administrator password. OCR defaults to English and skips existing
+text. Configure the document language explicitly if different. Add an
 ordinary user with limited document permissions, configure ingestion rules and
 verify that consuming a sample PDF produces searchable text without making it
 visible to another user. Preserve both its database and document media.
@@ -474,7 +475,7 @@ versioning in the host. Open synchronization ports only on the intended
 interface. Verify two-device synchronization and deletion recovery. Versioning
 does not replace independent backups.
 
-AdGuard Home starts its web UI on loopback and DNS on loopback port 5353,
+AdGuard Home starts its web UI on loopback and DNS on loopback port 5354,
 avoiding an accidental replacement of the host resolver. Configure upstream
 resolvers, bootstrap addresses, filters and administrative access before
 directing clients to it. A host deployment must deliberately choose port 53 and
@@ -482,12 +483,11 @@ the household interface. Do not make an intermittently running desktop the only
 DNS server.
 
 Scrutiny keeps its web service on loopback port 8083 and bundled InfluxDB on
-loopback port 8086, avoiding SABnzbd's port 8080. Its collector is disabled
-until the consuming host explicitly enables it. At this Nixpkgs pin, enabling
-the native collector runs it as root and also enables smartd with a 600-second
-polling argument. Review the host's existing SMART configuration before making
-that choice; enabling the web UI does not select hardware or change SMART
-policy.
+loopback port 8086, avoiding SABnzbd's port 8080. Its collector reads every
+drive once a day and leaves a sleeping drive asleep. At this Nixpkgs pin the
+native collector runs as root and also enables smartd, which checks drives that
+are awake every 10 minutes. Set `services.scrutiny.collector.enable = false` to
+keep only the web page.
 
 A host that has verified its device paths can configure:
 
@@ -513,10 +513,10 @@ drive, smartd alone may meet the monitoring need with fewer processes.
 
 ## Maintainerr
 
-`homelab.optional.apps.maintainerr.enable` runs the source-built Maintainerr
-3.28.0 package from nixpkgs-personal. The build uses Node.js 26, the upstream
-Yarn lockfile and a fixed offline dependency cache. It compiles native addons
-against Nixpkgs libraries instead of unpacking the upstream OCI image.
+`homelab.optional.apps.maintainerr.enable` uses the Maintainerr package from
+the selected Nixpkgs input. The package builds from source with the upstream
+Yarn lockfile and compiles native addons against Nixpkgs libraries. Set
+`homelab.optional.maintainerr.package` to select a different compatible build.
 
 The native systemd service runs under a dedicated account with no capabilities,
 no new privileges, a read-only system, private devices and temporary files, and
@@ -527,14 +527,16 @@ directory and its ownership in recovery planning. The dedicated UID defaults to
 62460; set `homelab.optional.maintainerr.uid` to an unused value before first
 activation if that UID is already allocated.
 
-The example requires a nix-seal `maintainerr-htpasswd` file. Nginx loads it
-using systemd credentials and serves authenticated access on `127.0.0.1:6246`.
+The example requires a nix-seal `maintainerr-htpasswd` file. A separate unit,
+`homelab-maintainerr-auth`, copies it to a private runtime directory for nginx,
+so a missing file affects only this site. Nginx serves authenticated access on
+`127.0.0.1:6246`.
 The native loopback backend on port 6247 is restricted by nftables to nginx,
 root and the dedicated service account. Other local service users cannot bypass
 authentication. The proxy strips browser Basic credentials before forwarding
 and disables buffering for Maintainerr's live event streams. Add TLS in the
-consuming host before exposing this endpoint beyond loopback, and restart nginx
-after rotating the runtime htpasswd file.
+consuming host before exposing this endpoint beyond loopback, and restart
+`homelab-maintainerr-auth.service` after rotating the runtime htpasswd file.
 
 Configure the actual media-server and Arr/Seerr connections after authenticating
 through nginx. Existing `host.containers.internal` URLs keep working through a
@@ -669,6 +671,36 @@ and HDR behavior. Keep transcode cache on bounded SSD storage, not an unbounded
 RAM filesystem. Record CPU/GPU use and cache growth before claiming an
 improvement.
 [Jellyfin acceleration](https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/).
+
+## Passwords, recipes and calendars
+
+```nix
+homelab.optional = {
+  apps = {
+    vaultwarden.enable = true;
+    mealie.enable = true;
+    radicale.enable = true;
+  };
+  radicale.usersFile = "/run/secrets/radicale-users";
+};
+```
+
+**Vaultwarden** needs a private HTTPS site, because browsers refuse its
+encryption on plain HTTP. Sign-up is closed. Run
+`sudo homelab-credentials vaultwarden`, open the administration page it names,
+and invite each person by email address. Without a mail server no message is
+sent; they register with the invited address on the normal page. Set
+`homelab.optional.vaultwarden.generateAdminToken = false` to supply
+`ADMIN_TOKEN` yourself or to leave the page off.
+
+**Mealie** starts with the administrator `changeme@example.com` and the password
+`MyPassword`. Sign in on the host or through the sign-on page, change both, then
+set `homelab.catalog.mealie.web.authentication = "app"`. Sign-up is closed.
+
+**Radicale** serves calendars and contacts to phone and desktop apps. Create one
+line per person with `htpasswd -nB NAME` and store them in `usersFile`. Add the
+account in the app with the site address and that name. Nobody can sign in while
+the file is unset.
 
 ## Verification scope
 

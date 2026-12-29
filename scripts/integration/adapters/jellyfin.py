@@ -5,7 +5,7 @@ import os
 import urllib.parse
 from pathlib import Path
 
-from common import ConfigurationError, merge, password_fingerprint
+from common import ConfigurationError, merge, password_fingerprint, record_claimed
 
 RECOVERABLE_ERRORS = (ConfigurationError, KeyError, TypeError, ValueError)
 
@@ -73,6 +73,8 @@ def reconcile_jellyfin(client, config, dry_run):
     settings = config.get("settings", {})
     login = settings.get("login", {})
     info = client.request("GET", "/System/Info/Public")
+    if not dry_run:
+        record_claimed(bool(info.get("StartupWizardCompleted")))
     if not info.get("StartupWizardCompleted"):
         if not login.get("username") or not login.get("password"):
             raise ConfigurationError(
@@ -105,6 +107,7 @@ def reconcile_jellyfin(client, config, dry_run):
             {"EnableRemoteAccess": False, "EnableAutomaticPortMapping": False},
         )
         client.request("POST", "/Startup/Complete")
+        record_claimed(True)
     client.headers = {
         "Authorization": 'MediaBrowser Client="nix-homelab", Device="configuration", DeviceId="nix-homelab-integration", Version="1"'
     }
@@ -183,12 +186,21 @@ def reconcile_jellyfin(client, config, dry_run):
                 )
                 library_paths_changed = True
         else:
+            keep = spec.get("keepExtraPaths", False)
+            if keep:
+                declared["PathInfos"] += [
+                    info
+                    for info in current.get("LibraryOptions", {}).get("PathInfos", [])
+                    if info["Path"] not in spec["paths"]
+                ]
             options = merge(current.get("LibraryOptions", {}), declared)
             # Locations are the actual media shortcuts. Updating PathInfos alone
             # does not remove old shortcuts in Jellyfin's LibraryOptions API.
             locations = current["Locations"]
             additions = [path for path in spec["paths"] if path not in locations]
-            removals = [path for path in locations if path not in spec["paths"]]
+            removals = [
+                path for path in locations if not keep and path not in spec["paths"]
+            ]
             if additions or removals or options != current.get("LibraryOptions", {}):
                 changed += 1
                 if not dry_run:
@@ -208,6 +220,9 @@ def reconcile_jellyfin(client, config, dry_run):
     if library_paths_changed:
         client.request("POST", "/Library/Refresh")
     users = client.request("GET", "/Users")
+    created_names = set()
+    if not info.get("StartupWizardCompleted"):
+        created_names.add(login["username"])
     state_path = Path(os.environ.get("STATE_DIRECTORY", ".")) / "password-state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     managed_names = [
@@ -240,6 +255,7 @@ def reconcile_jellyfin(client, config, dry_run):
             current = client.request(
                 "POST", "/Users/New", {"Name": name, "Password": spec["password"]}
             )
+            created_names.add(name)
         policy = merge(current.get("Policy", {}), spec.get("policy", {}))
         if "IsAdministrator" not in spec.get("policy", {}):
             policy["IsAdministrator"] = False
@@ -271,7 +287,16 @@ def reconcile_jellyfin(client, config, dry_run):
                     temporary.replace(state_path)
     playback = settings.get("playback", {})
     if playback:
+        # The declared administrator is managed too. Other accounts keep their own
+        # playback choices, and bootstrap mode sets only accounts it created.
+        selected = (
+            {*managed_names, login.get("username")}
+            if config["mode"] == "managed"
+            else created_names
+        )
         for user in client.request("GET", "/Users"):
+            if user["Name"] not in selected:
+                continue
             current_config = user.get("Configuration", {})
             desired_config = merge(current_config, playback)
             if desired_config != current_config:

@@ -36,6 +36,8 @@ MAX_ASPECT_RATIO = 1.1
 MAX_BYTES = 20 * 1024 * 1024
 FETCH_ATTEMPTS = 3
 MAX_RETRY_AFTER = 30
+RECHECK_SECONDS = 30 * 86400
+UNAVAILABLE_RETRY_SECONDS = 7 * 86400
 Image.MAX_IMAGE_PIXELS = 40_000_000
 
 
@@ -83,6 +85,25 @@ def fetch(url: str) -> bytes:
     return data
 
 
+def fetch_existing(url: str, download: Callable[[str], bytes]) -> bytes | None:
+    """Separate artwork the archive does not hold from a failed request.
+
+    Returns:
+        Response bytes, or None when the archive reports no such object.
+
+    Raises:
+        HTTPError: The provider rejected the request for another reason.
+
+    """
+    try:
+        return download(url)
+    except HTTPError as error:
+        if error.code != HTTPStatus.NOT_FOUND:
+            raise
+        error.close()
+        return None
+
+
 def canonical_image(
     group_id: str, download: Callable[[str], bytes] = fetch
 ) -> tuple[bytes, str] | None:
@@ -93,9 +114,12 @@ def canonical_image(
 
     """
     group_id = str(uuid.UUID(group_id))
-    listing = json.loads(
-        download(f"https://coverartarchive.org/release-group/{group_id}")
+    response = fetch_existing(
+        f"https://coverartarchive.org/release-group/{group_id}", download
     )
+    if response is None:
+        return None
+    listing = json.loads(response)
     # The selected release-group image represents the album, rather than a
     # particular physical edition. Never fall back to backs, discs or stickers.
     for candidate in listing.get("images", []):
@@ -111,7 +135,9 @@ def canonical_image(
         }:
             continue
         url = parsed._replace(scheme="https").geturl()
-        data = download(url)
+        data = fetch_existing(url, download)
+        if data is None:
+            continue
         with Image.open(io.BytesIO(data)) as image:
             image.load()
             width, height = image.size
@@ -236,7 +262,7 @@ def resolved_group_for_folder(
     download: Callable[[str], bytes] = fetch,
     now: float | None = None,
 ) -> str | None:
-    """Reuse a validated identity until its monthly MusicBrainz recheck.
+    """Reuse a lookup until its recheck, monthly or weekly if nothing matched.
 
     Returns:
         The exact resolved release-group identifier, if available.
@@ -247,21 +273,22 @@ def resolved_group_for_folder(
     receipt = state / f"{key}.identity.json"
     previous = json.loads(receipt.read_text()) if receipt.exists() else {}
     artist, title, year = identity
+    known = previous.get("group_id")
+    lifetime = RECHECK_SECONDS if known else UNAVAILABLE_RETRY_SECONDS
     if (
         previous.get("identity") == list(identity)
-        and now - previous.get("checked", 0) < 30 * 86400
+        and now - previous.get("checked", 0) < lifetime
     ):
-        return previous.get("group_id")
+        return known
     group = resolve_release_group(artist, title, year, download)
-    if group:
-        atomic_write(
-            receipt,
-            json.dumps({
-                "identity": list(identity),
-                "group_id": group,
-                "checked": now,
-            }).encode(),
-        )
+    atomic_write(
+        receipt,
+        json.dumps({
+            "identity": list(identity),
+            "group_id": group,
+            "checked": now,
+        }).encode(),
+    )
     return group
 
 
@@ -279,6 +306,36 @@ def atomic_write(destination: Path, data: bytes) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def album_receipt(folder: Path, state: Path) -> Path:
+    """Locate the private record of the artwork managed in one album folder.
+
+    Returns:
+        The receipt path, which may not exist yet.
+
+    """
+    return state / (hashlib.sha256(str(folder).encode()).hexdigest() + ".json")
+
+
+def independent_artwork(folder: Path, cover: Path, managed: str | None) -> bool:
+    """Detect artwork which another person or program supplied.
+
+    Returns:
+        Whether the folder's cover must be left alone.
+
+    """
+    if cover.is_symlink():
+        return True
+    if cover.exists():
+        return hashlib.sha256(cover.read_bytes()).hexdigest() != managed
+    # A separately supplied cover in another supported format is also curated.
+    return any(
+        p.is_file()
+        for p in folder.iterdir()
+        if p.stem.lower() in {"cover", "folder", "front"}
+        and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+    )
+
+
 def sync_album(
     folder: Path,
     group_id: str,
@@ -294,37 +351,37 @@ def sync_album(
     """
     now = time.time() if now is None else now
     cover = folder / "cover.jpg"
-    receipt = state / (hashlib.sha256(str(folder).encode()).hexdigest() + ".json")
+    receipt = album_receipt(folder, state)
     previous = json.loads(receipt.read_text()) if receipt.exists() else {}
-    if cover.is_symlink():
+    if independent_artwork(folder, cover, previous.get("sha256")):
         return "preserved"
-    if cover.exists():
-        digest = hashlib.sha256(cover.read_bytes()).hexdigest()
-        if digest != previous.get("sha256"):
-            return "preserved"
-        if (
-            previous.get("group_id") == group_id
-            and now - previous.get("checked", 0) < 30 * 86400
-        ):
-            return "cached"
-    # A separately supplied cover in another supported format is also curated.
-    if not cover.exists() and any(
-        p.is_file()
-        for p in folder.iterdir()
-        if p.stem.lower() in {"cover", "folder", "front"}
-        and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+    current = cover.read_bytes() if cover.exists() else None
+    if (
+        current is not None
+        and previous.get("group_id") == group_id
+        and now - previous.get("checked", 0) < RECHECK_SECONDS
     ):
-        return "preserved"
+        return "cached"
+    missing = previous.get("unavailable", {})
+    if missing.get("group_id") == group_id and now < missing.get("retry_after", 0):
+        return "unavailable"
     result = canonical_image(group_id, download)
     if result is None:
+        # Keep the record of any managed cover, which stays in place.
+        missing = {
+            "group_id": group_id,
+            "retry_after": now + UNAVAILABLE_RETRY_SECONDS,
+        }
+        atomic_write(receipt, json.dumps({**previous, "unavailable": missing}).encode())
         return "unavailable"
     data, source = result
-    # Save recoverable previous bytes before updating a managed image.
-    if cover.exists():
-        backup = state / (hashlib.sha256(cover.read_bytes()).hexdigest() + ".jpg")
-        if not backup.exists():
-            atomic_write(backup, cover.read_bytes())
-    atomic_write(cover, data)
+    if data != current:
+        # Save recoverable previous bytes before updating a managed image.
+        if current is not None:
+            backup = state / (hashlib.sha256(current).hexdigest() + ".jpg")
+            if not backup.exists():
+                atomic_write(backup, current)
+        atomic_write(cover, data)
     atomic_write(
         receipt,
         json.dumps({
@@ -332,9 +389,10 @@ def sync_album(
             "source": source,
             "checked": now,
             "sha256": hashlib.sha256(data).hexdigest(),
+            "refreshed": previous.get("refreshed", {}),
         }).encode(),
     )
-    return "updated"
+    return "cached" if data == current else "updated"
 
 
 def library_albums(database: Path, root: Path) -> list[tuple[Path, str]]:
@@ -371,14 +429,16 @@ def library_albums(database: Path, root: Path) -> list[tuple[Path, str]]:
         connection.close()
 
 
-def refresh_album(
+def refresh_album(  # ruff: ignore[too-many-arguments] - Navidrome command inputs and the receipt which avoids repeats.
     database: Path,
     group: str,
     executable: Path,
     configuration: Path,
     album_id: str | None = None,
+    *,
+    receipt: Path,
 ) -> None:
-    """Queue canonical artwork resolution for each edition of a known album."""
+    """Queue artwork resolution once per cover for each edition of a known album."""
     with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
         if album_id:
             ids = [
@@ -396,6 +456,14 @@ def refresh_album(
                     (group,),
                 )
             ]
+    record = json.loads(receipt.read_text(encoding="utf-8"))
+    refreshed = record.get("refreshed", {})
+    done = (
+        refreshed.get("albums", [])
+        if refreshed.get("sha256") == record["sha256"]
+        else []
+    )
+    ids = [identifier for identifier in ids if identifier not in done]
     if ids:
         subprocess.run(
             [
@@ -413,6 +481,9 @@ def refresh_album(
             check=True,
             capture_output=True,
         )
+        # Record only a successful refresh, so a failed one is repeated.
+        record["refreshed"] = {"sha256": record["sha256"], "albums": [*done, *ids]}
+        atomic_write(receipt, json.dumps(record).encode())
 
 
 def main() -> None:
@@ -457,6 +528,7 @@ def main() -> None:
                     args.navidrome,
                     args.navidrome_config,
                     album_id,
+                    receipt=album_receipt(folder, args.state),
                 )
             print(f"{result}: {group}", flush=True)
         except Exception as error:

@@ -21,9 +21,14 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 DURATION_TOLERANCE = 2
 FIRST_PRINTABLE = 32
+HTTP_CLIENT_ERROR = 400
 HTTP_NOT_FOUND = 404
+HTTP_SERVER_ERROR = 500
+# Client errors which describe the caller or the provider, not one recording.
+HTTP_PROVIDER_WIDE = {401, 403, 407, 408, 421, 425, 426, 429, 451}
 HTTP_UNAVAILABLE = 503
 FETCH_ATTEMPTS = 3
+MAX_CONSECUTIVE_REJECTIONS = 5
 MAX_RETRY_AFTER = 10
 MAX_BYTES = 1024 * 1024
 LYRIC_SUFFIXES = (".lrc", ".elrc", ".ttml", ".yaml", ".yml", ".srt", ".txt")
@@ -183,6 +188,25 @@ def has_lyrics(descriptor, stem):
     return any((stem + suffix).casefold() in names for suffix in LYRIC_SUFFIXES)
 
 
+def provider_outcome(error):
+    """Tell a request the provider will always refuse from an unavailable provider.
+
+    Returns:
+        `rejected` for one unsuitable recording, otherwise `provider-failure`.
+
+    """
+    if isinstance(error, HTTPError):
+        error.close()
+        client_error = HTTP_CLIENT_ERROR <= error.code < HTTP_SERVER_ERROR
+        return (
+            "rejected"
+            if client_error and error.code not in HTTP_PROVIDER_WIDE
+            else "provider-failure"
+        )
+    # Malformed or oversized answers and unencodable tags concern one recording.
+    return "rejected" if isinstance(error, ValueError) else "provider-failure"
+
+
 def publish(descriptor, stem, lyrics):
     """Publish a complete file atomically, without replacing an existing file.
 
@@ -223,7 +247,7 @@ def enrich_track(library, track, download, counts):
     """Keep stale local entries from preventing enrichment of other tracks.
 
     Returns:
-        A status distinguishing provider failure, misses and local skips.
+        A status distinguishing provider failures, rejections, misses and skips.
 
     """
     descriptor = None
@@ -237,9 +261,10 @@ def enrich_track(library, track, download, counts):
         counts["requested"] += 1
         try:
             text = matched_lyrics(track, download(track))
-        except OSError, ValueError:
-            counts["failed"] += 1
-            return "provider-failure"
+        except (OSError, ValueError) as error:
+            outcome = provider_outcome(error)
+            counts["failed" if outcome == "provider-failure" else "rejected"] += 1
+            return outcome
         current = os.stat(path.name, dir_fd=descriptor, follow_symlinks=False)
         if (audio.st_ino, audio.st_size, audio.st_mtime_ns) != (
             current.st_ino,
@@ -306,14 +331,15 @@ def indexed_tracks(database, library, start_after=""):
 
 
 def sync(database, library, state, limit=100, *, download=fetch, now=None):  # ruff: ignore[too-many-arguments] - Inject transport and clock for deterministic retry tests.
-    """Fill missing sidecars; cache misses and stop on provider failures.
+    """Fill missing sidecars; cache misses and rejections, stop when unavailable.
 
     Returns:
         Aggregate request, write, skip and failure counts.
 
     """
     now = time() if now is None else now
-    counts = {"written": 0, "requested": 0, "skipped": 0, "failed": 0}
+    counts = {"written": 0, "requested": 0, "skipped": 0, "rejected": 0, "failed": 0}
+    consecutive_rejections = 0
     with closing(sqlite3.connect(state)) as cache:
         cache.execute(
             "CREATE TABLE IF NOT EXISTS retry (key TEXT PRIMARY KEY, after REAL)"
@@ -343,18 +369,27 @@ def sync(database, library, state, limit=100, *, download=fetch, now=None):  # r
                 counts["skipped"] += 1
                 continue
             outcome = enrich_track(library, track, download, counts)
-            if outcome == "provider-failure":
-                break
             if outcome == "skip":
                 continue
+            # Advance past failures too, so the next run starts with a later track
+            # and returns to this one after wrapping around.
             cache.execute(
                 "INSERT OR REPLACE INTO cursor VALUES (1, ?)", (track["path"],)
             )
-            if outcome == "miss":
+            if outcome in {"miss", "rejected"}:
                 cache.execute(
                     "INSERT OR REPLACE INTO retry VALUES (?, ?)", (key, now + 7 * 86400)
                 )
             cache.commit()
+            if outcome == "provider-failure":
+                break
+            consecutive_rejections = (
+                consecutive_rejections + 1 if outcome == "rejected" else 0
+            )
+            if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
+                # Refusing every recording means that the provider changed.
+                counts["failed"] += 1
+                break
     return counts
 
 

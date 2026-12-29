@@ -6,8 +6,9 @@ disabled. Supply your real server hostname and account before enabling that
 provider. Both downloaders verify TLS and limit the example to four provider
 connections, with restrained unpacking work and a 20 GiB free-space floor.
 Adjust connection counts against provider limits and measured disk throughput.
-SABnzbd pauses downloads during post-processing, uses one direct-unpack worker,
-limits its article cache to 256 MiB and verifies HTTPS certificates. NZBGet uses
+SABnzbd keeps up to 1 GiB of articles in memory, less on a small machine, and
+verifies HTTPS certificates. It rejects downloads that contain programs or
+scripts and continues by itself after the disk was full. NZBGet uses
 sequential post-processing, two PAR threads, bounded PAR/article buffers and a
 30-minute repair ceiling. It pauses downloads during repair, unpack and scripts,
 and pauses rather than deleting an unhealthy job. Both policies are native
@@ -67,15 +68,16 @@ fields for NZBGet. Keep those values synchronized with `ControlUsername` and
 `ControlPassword` in the native NZBGet credential fragment. Use `tvCategory`
 for Sonarr, `movieCategory` for Radarr and
 `musicCategory` for Lidarr, with the matching category name. If the downloader
-is confined, use its configured namespace address and host ingress port. Enable
+runs in the VPN, use `config.homelab.catalog.sabnzbd.endpoint.address` as the
+host. Enable
 completed-download handling through `settings.downloadHandling` as in the
 [integrated recipe](../examples/integrated-media.nix), and retain failed jobs
 for diagnosis. Avoid remote path mappings when both applications see the same
 shared paths.
 
 Provider TLS hides article contents from the ISP but reveals the provider
-connection. Select the optional VPN when that destination also needs
-concealment. The provider still knows your account and requested articles.
+connection. With `homelab.vpn.enable` both downloaders therefore run inside the
+VPN; `homelab.apps.<name>.vpn.enable = false` moves one out. The provider still knows your account and requested articles.
 Follow the [VPN routing contract](vpn.md) and test tunnel failure if confinement
 is enabled.
 

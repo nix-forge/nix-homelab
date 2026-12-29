@@ -3,7 +3,7 @@
 import urllib.parse
 from time import sleep
 
-from common import ConfigurationError, merge
+from common import ConfigurationError, merge, record_claimed
 
 AUTO_APPROVE_MASK = 128 | 256 | 512 | 32768 | 65536 | 131072
 REQUEST = 32
@@ -75,6 +75,8 @@ def reconcile_seerr(client, config, dry_run):
     initialized = public.get("initialized", False)
     if not initialized and dry_run:
         return {"bootstrapRequired": True}
+    if not dry_run:
+        record_claimed(initialized)
     if not initialized or not config.get("apiKey"):
         login = settings.get("login")
         if not login:
@@ -96,6 +98,9 @@ def reconcile_seerr(client, config, dry_run):
                 if key not in {"hostname", "port", "useSsl", "urlBase", "serverType"}
             }
         client.request("POST", "/api/v1/auth/jellyfin", login)
+        if not dry_run:
+            # The first account to sign in is the administrator.
+            record_claimed(True)
     changed = 0
     if "libraries" in settings and (not initialized or config["mode"] == "managed"):
         libraries = client.request("GET", "/api/v1/settings/jellyfin")["libraries"]

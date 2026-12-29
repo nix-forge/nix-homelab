@@ -6,7 +6,7 @@
 
 Composable NixOS modules for a home media server, with private network defaults,
 shared media storage and selected services confined through
-[nix-forge/vpn-confinement](https://github.com/nix-forge/vpn-confinement).
+[nix-forge/wyrmhole](https://github.com/nix-forge/wyrmhole).
 
 The consuming host owns its disks, hardware, user-provided
 [nix-seal](https://github.com/nix-forge/nix-seal) secrets and backup
@@ -19,33 +19,51 @@ The generated handbook is published at
 
 Add this flake to your existing system configuration and import
 `inputs.nix-homelab.nixosModules.default`. Follow [setup](docs/setup.md) for the
-input, runtime secrets, VPN profile and application connections. The remote is
-`github:nix-forge/nix-homelab`.
+input, runtime secrets, VPN profile and application connections, or the shorter
+[quick start](docs/quick-start.md). The remote is `github:nix-forge/nix-homelab`.
 
 ```nix
 {
   homelab.profiles.media.enable = true;
-  homelab.profiles.desktop.enable = true;
+  # Connect the applications and create their internal keys and first passwords.
+  homelab.integrations.automatic.enable = true;
   homelab.storage = {
     rootDir = "/mnt/homelab/media";
     requiredMounts = [ "/mnt/homelab" ];
   };
-  # Supply the user's VPN profile and nix-seal paths as described in setup.
+  # The WireGuard file of the VPN provider, readable only by root.
+  homelab.vpn = {
+    enable = true;
+    configFile = "/var/lib/homelab-vpn.conf";
+  };
 }
 ```
 
 The media profile selects Jellyfin, Seerr, Sonarr, Radarr, Bazarr, Prowlarr and
-qBittorrent. Only qBittorrent uses the VPN by default. An optional confined
-proxy can route selected Prowlarr indexer searches. It refuses configuration
+qBittorrent. Applications that contact peers, trackers or book sources run
+inside the VPN and are offline when it is down. The profile refuses configuration
 without VPN settings unless direct networking is explicitly selected. Every
 application can be enabled or disabled individually under `homelab.apps`.
+
+What you get beyond the applications themselves:
+
+- **Connected on first start.** [Automatic integration](docs/integration.md)
+  links managers, download clients, indexers, subtitles, libraries and requests.
+  `sudo homelab-credentials` shows where to sign in.
+- **One address per application.** [Private HTTPS](docs/private-https.md)
+  publishes enabled applications on your own network, with an optional sign-on
+  page in front of the administration tools.
+- **A dashboard that stays current.** Cards, health checks and backup status come
+  from the [service catalog](docs/service-catalog.md). Your own services can join.
+- **Backups you can restore.** [Operations](docs/operations.md) stops writers,
+  exports databases and copies state together, and says when a copy is too old.
 
 | Optional application | Purpose                                                                   |
 | -------------------- | ------------------------------------------------------------------------- |
 | Sonarr Anime         | Independent anime manager with separate API, state and library           |
 | Lidarr               | Music library management                                                  |
 | slskd                | Optional Soulseek client with VPN-confined traffic and private web API   |
-| SABnzbd or NZBGet    | Usenet downloads; optional VPN in addition to provider TLS                |
+| SABnzbd or NZBGet    | Usenet downloads inside the VPN, in addition to provider TLS              |
 | Navidrome            | Music playback                                                            |
 | Audiobookshelf       | Audiobooks and podcasts                                                   |
 | [Plex](docs/plex.md) | Alternative player with attended account setup and explicit GPU selection |
@@ -64,7 +82,8 @@ this project's defaults.
 
 [Optional services](docs/optional-services.md) cover release automation,
 cross-seeding, archive extraction, book readers, channel archives, photos,
-documents, synchronization, DNS, disk monitoring and authenticated Maintainerr.
+documents, passwords, recipes, calendars, synchronization, DNS, disk monitoring
+and authenticated Maintainerr.
 [Actual Budget](modules/services/actual.nix) uses the native NixOS service with private
 listener, recovery inventory, and staged first-user enrollment.
 [Device integrations](docs/device-integrations.md) document the separate IoT

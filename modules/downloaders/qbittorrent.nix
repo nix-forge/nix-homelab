@@ -8,9 +8,15 @@
 let
   cfg = config.homelab.apps.qbittorrent;
   vpn = config.homelab.vpn;
+  # The provider then chooses the peer port while qBittorrent runs.
+  assignedPort = cfg.vpn.enable && vpn.enable && vpn.portForwarding.enable;
+  site = config.homelab.catalog.qbittorrent.web;
   pathType = lib.types.strMatching "/[A-Za-z0-9_./-]+";
   configured = cfg.configuration.categories != { } || cfg.configuration.tags != [ ];
   managedCategories = cfg.configuration.categories != { };
+  configurationDependents = lib.filter (
+    service: builtins.elem "homelab-configure-qbittorrent.service" service.requires
+  ) (lib.attrValues config.systemd.services);
   application = config.services.qbittorrent;
   profileConfig = "${application.profileDir}/qBittorrent/config/qBittorrent.conf";
   webCredentials = pkgs.writeShellScript "qbittorrent-credentials" (
@@ -69,7 +75,7 @@ in
     torrentingPort = lib.mkOption {
       type = lib.types.port;
       default = 51413;
-      description = "Peer TCP/UDP port.";
+      description = "Peer TCP/UDP port. Unused with `homelab.vpn.portForwarding`.";
     };
     credentialsFile = lib.mkOption {
       type = lib.types.nullOr pathType;
@@ -92,7 +98,7 @@ in
       };
       interval = lib.mkOption {
         type = lib.types.str;
-        default = "15min";
+        default = "1h";
         description = "Delay between completed qBittorrent resource reconciliation runs.";
       };
       categories = lib.mkOption {
@@ -155,8 +161,20 @@ in
       };
       ignoreSlowTorrents = lib.mkOption {
         type = lib.types.bool;
-        default = false;
-        description = "Whether slow torrents may exceed the active queue limits.";
+        default = true;
+        description = "Whether slow torrents may exceed the active queue limits. Otherwise a few torrents without peers hold up every other download.";
+      };
+      seedRatio = lib.mkOption {
+        type = lib.types.nullOr lib.types.numbers.nonnegative;
+        default = null;
+        example = 2;
+        description = "Stop seeding a torrent after uploading this many times its size. Library managers then remove it. Null seeds without a limit. Private trackers can require more than one of their own.";
+      };
+      seedDays = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        default = null;
+        example = 14;
+        description = "Stop seeding a torrent after this many days, or null for no limit. The first limit reached applies.";
       };
       localPeerDiscovery = lib.mkOption {
         type = lib.types.bool;
@@ -170,15 +188,11 @@ in
         default = true;
         description = "Confine BitTorrent traffic. Disable explicitly only if direct ISP-visible peer traffic is intended.";
       };
-      allowInbound = lib.mkEnableOption "inbound peer traffic from a provider that supports port forwarding";
+      allowInbound = lib.mkEnableOption "inbound peer traffic on `torrentingPort`, for a provider that forwards a fixed port";
     };
   };
   config = lib.mkIf cfg.enable {
     assertions = [
-      {
-        assertion = cfg.vpn.enable -> vpn.enable;
-        message = "qBittorrent requires homelab.vpn.enable or an explicit homelab.apps.qbittorrent.vpn.enable = false.";
-      }
       {
         assertion = !cfg.vpn.enable || cfg.bindAddress == vpn.namespace.bindAddress;
         message = "VPN-confined qBittorrent must bind its Web UI to the namespace host link.";
@@ -218,7 +232,9 @@ in
       }
     ];
     services.qbittorrent = {
-      inherit (cfg) webuiPort torrentingPort;
+      inherit (cfg) webuiPort;
+      # Its command-line flag would win over the variable of the assigned port.
+      torrentingPort = if assignedPort then null else cfg.torrentingPort;
       serverConfig = {
         Preferences.WebUI = {
           Address = cfg.bindAddress;
@@ -227,6 +243,9 @@ in
           CSRFProtection = true;
           ClickjackingProtection = true;
           HostHeaderValidation = true;
+          ServerDomains = lib.mkIf (site.publicUrl != null) (
+            lib.mkDefault (lib.removePrefix "https://" site.publicUrl)
+          );
         };
         BitTorrent.Session = {
           DefaultSavePath = "${config.homelab.storage.downloadsDir}/torrents";
@@ -243,6 +262,12 @@ in
           TempPath = "${config.homelab.storage.downloadsDir}/incomplete";
           TempPathEnabled = true;
         }
+        // lib.optionalAttrs (cfg.resourcePolicy.seedRatio != null) {
+          GlobalMaxRatio = lib.mkDefault cfg.resourcePolicy.seedRatio;
+        }
+        // lib.optionalAttrs (cfg.resourcePolicy.seedDays != null) {
+          GlobalMaxSeedingMinutes = lib.mkDefault (cfg.resourcePolicy.seedDays * 24 * 60);
+        }
         // lib.optionalAttrs managedCategories {
           # Category save paths are ignored for new torrents in manual mode.
           DisableAutoTMMByDefault = false;
@@ -255,10 +280,7 @@ in
       };
     };
     systemd.services.qbittorrent = {
-      vpn = {
-        inherit (cfg.vpn) enable;
-        namespace = vpn.namespace.name;
-      };
+      vpn.forwardedPortVariable = lib.mkIf assignedPort "QBT_TORRENTING_PORT";
       serviceConfig = {
         ReadWritePaths = [ config.services.qbittorrent.profileDir ];
         LoadCredential =
@@ -287,17 +309,14 @@ in
         );
       };
     };
-    homelab.vpn = lib.mkIf cfg.vpn.enable {
-      namespace.hostIngressPorts.tcp = [ cfg.webuiPort ];
-      inboundPorts = lib.mkIf cfg.vpn.allowInbound {
-        tcp = [ cfg.torrentingPort ];
-        udp = [ cfg.torrentingPort ];
-      };
+    homelab.vpn.inboundPorts = lib.mkIf (cfg.vpn.enable && cfg.vpn.allowInbound) {
+      tcp = [ cfg.torrentingPort ];
+      udp = [ cfg.torrentingPort ];
     };
     systemd.services.homelab-configure-qbittorrent = lib.mkIf configured {
       description = "Reconcile qBittorrent categories and tags";
       environment.PYTHONPATH = "${configurationScripts}/integration";
-      wantedBy = [ "multi-user.target" ];
+      wantedBy = [ "homelab-deferred.target" ];
       after = [
         "qbittorrent.service"
         "homelab-storage.service"
@@ -306,8 +325,20 @@ in
         "qbittorrent.service"
         "homelab-storage.service"
       ];
+      unitConfig = {
+        StartLimitIntervalSec = "10min";
+        # systemd counts successful runs too, and every job that requires this
+        # unit starts it again. Leave each of them its own few attempts, so a
+        # busy hour does not look like a failing one.
+        StartLimitBurst = 4 * (1 + lib.length configurationDependents);
+      };
       serviceConfig = {
         Type = "oneshot";
+        Restart = "on-failure";
+        RestartSec = "15s";
+        RestartPreventExitStatus = 65;
+        # Library managers wait for this unit. Do not fail them between attempts.
+        RestartMode = "direct";
         ExecStart = "${pkgs.python3}/bin/python3 ${configurationScripts}/downloaders/qbittorrent_config.py ${configurationFile}";
         LoadCredential = [ "api-key:${cfg.apiKeyFile}" ];
         DynamicUser = true;
@@ -336,6 +367,8 @@ in
     systemd.timers.homelab-configure-qbittorrent = lib.mkIf configured {
       wantedBy = [ "timers.target" ];
       timerConfig = {
+        # Without a boot trigger, a run cancelled at start-up is never repeated.
+        OnBootSec = "2min";
         OnUnitInactiveSec = cfg.configuration.interval;
         RandomizedDelaySec = "30s";
       };

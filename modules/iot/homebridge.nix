@@ -2,11 +2,12 @@
   config,
   lib,
   pkgs,
+  homelabPkgs,
   ...
 }:
 let
   cfg = config.services.homebridge.managedUi;
-  scripts = pkgs.homelab-iot-scripts;
+  scripts = homelabPkgs.homelab-iot-scripts;
   storage = config.services.homebridge.userStoragePath;
   runtimeFile = path: path != null && lib.hasPrefix "/" path && !lib.hasPrefix "/nix/store/" path;
   vesyncEnabled = cfg.vesync.usernameFile != null || cfg.vesync.passwordFile != null;

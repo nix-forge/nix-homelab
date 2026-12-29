@@ -7,6 +7,7 @@
 let
   cfg = config.homelab.indexerProxy;
   vpn = config.homelab.vpn;
+  namespace = config.services.wyrmhole.namespaces.${vpn.namespace.name};
 in
 {
   options.homelab.indexerProxy = {
@@ -55,6 +56,11 @@ in
         message = "Indexer proxy usernameFile requires a MicroSocks package with native credential-file support.";
       }
     ];
+    warnings = lib.optional (cfg.usernameFile == null) ''
+      homelab.indexerProxy.usernameFile is null, so MicroSocks receives its
+      password as a command-line argument that every local user can read. Set
+      usernameFile and use a MicroSocks package with credential-file support.
+    '';
     services.microsocks = {
       enable = true;
       ip = vpn.namespace.bindAddress;
@@ -72,8 +78,9 @@ in
       ]
     );
     # Native credential-file support is supplied by the host package overlay
-    # until upstream accepts private credential files. No credential value
-    # enters the Nix store, environment, or process command line.
+    # until upstream accepts private credential files. With usernameFile set, no
+    # credential value enters the Nix store, environment, or command line.
+    # Without it, the nixpkgs script passes the password in process arguments.
     systemd.services.microsocks.script = lib.mkIf (cfg.usernameFile != null) (
       lib.mkForce (
         (import ../../lib/render-text.nix) ./scripts/start-authenticated-proxy.sh {
@@ -91,6 +98,15 @@ in
       namespace = vpn.namespace.name;
       hardeningProfile = "strict";
     };
+    # The sandbox runs MicroSocks as PID 1 of its own namespace. The kernel drops
+    # SIGTERM there because MicroSocks installs no handler, so every stop would
+    # last until the timeout. The proxy keeps no state to lose.
+    systemd.services.microsocks.serviceConfig.KillSignal = "SIGKILL";
+    systemd.services.microsocks.serviceConfig.SuccessExitStatus = "SIGKILL";
+    # It needs no Unix socket, and the resolver service of the host is one.
+    systemd.services.microsocks.serviceConfig.RestrictAddressFamilies = lib.mkForce (
+      [ "AF_INET" ] ++ lib.optional (namespace.ipv6.mode == "tunnel") "AF_INET6"
+    );
     homelab.vpn.namespace.hostIngressPorts.tcp = [ cfg.port ];
   };
 }

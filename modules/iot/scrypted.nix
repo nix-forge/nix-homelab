@@ -2,22 +2,32 @@
   config,
   lib,
   pkgs,
+  homelabPkgs,
   ...
 }:
 let
   cfg = config.services.scrypted;
-  scripts = pkgs.homelab-iot-scripts;
+  scripts = homelabPkgs.homelab-iot-scripts;
   stateDir = "/var/lib/scrypted";
   serverRoot = "${cfg.package}/lib/node_modules/@scrypted/server";
-  # The pure-Python charset-normalizer avoids compiling mypy as a build input.
-  # This reduces peak builder memory while preserving the Python API.
-  python312 =
-    (pkgs.python312.override {
-      packageOverrides = _: prev: {
-        charset-normalizer = prev.charset-normalizer.override { withMypyc = false; };
+  # Scrypted runs pip to install its plugins' requirements. Nixpkgs builds pip
+  # with Sphinx, which no longer supports Python 3.12, so use the official wheel.
+  # Use `ps.pip` again when it evaluates on 3.12.
+  python312 = pkgs.python312.withPackages (ps: [
+    (ps.buildPythonPackage rec {
+      pname = "pip";
+      version = "26.2.2";
+      format = "wheel";
+      src = pkgs.fetchPypi {
+        inherit pname version format;
+        dist = "py3";
+        python = "py3";
+        hash = "sha256-/X9N+oGQ4BQBO58I8+lz9OTCb/0XmiBIlVM6clSBOnA=";
       };
-    }).withPackages
-      (ps: [ ps.pip ]);
+      pythonImportsCheck = [ "pip" ];
+      meta.license = lib.licenses.mit;
+    })
+  ]);
   runtimeFile = path: lib.hasPrefix "/" path && !lib.hasPrefix "/nix/store/" path;
   compatibilityCheck =
     name: source: test:

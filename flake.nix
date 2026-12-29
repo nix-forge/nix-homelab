@@ -12,8 +12,8 @@
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
-    vpn-confinement = {
-      url = "github:nix-forge/vpn-confinement";
+    wyrmhole = {
+      url = "github:nix-forge/wyrmhole";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
     };

@@ -22,30 +22,11 @@ let
     else
       cfg.settings.http-host;
   destination = "/run/keycloak-bootstrap/${bootstrap.name}-realm.json";
-in
-{
-  options.services.keycloak.bootstrapRealm = {
-    enable = lib.mkEnableOption "a private first-start realm import (existing realms are preserved)";
-    localDatabase = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Provision the native local PostgreSQL database and follow its socket/port. Disable when using an externally managed database.";
-    };
-    name = lib.mkOption {
-      type = lib.types.strMatching "[a-zA-Z0-9_-]+";
-      default = "homelab";
-      description = "Realm name in the encrypted import document.";
-    };
-    file = lib.mkOption {
-      type = lib.types.str;
-      description = "Absolute runtime path to the decrypted realm JSON. Never a Nix store file.";
-    };
-    environmentFile = lib.mkOption {
-      type = lib.types.str;
-      description = "Private runtime environment file with KC_BOOTSTRAP_ADMIN_USERNAME/PASSWORD and HOMELAB_ADMIN_USERNAME/PASSWORD. The permanent administrator replaces the temporary account.";
-    };
-  };
-  config = lib.mkIf (cfg.enable && bootstrap.enable) {
+  postgresqlUnits = import ../lib/postgresql-units.nix;
+  java = import ../lib/java-options.nix lib;
+  javaOptions = java.render cfg.jvm;
+
+  bootstrapConfig = {
     users.users.keycloak = {
       isSystemUser = true;
       group = "keycloak";
@@ -125,14 +106,12 @@ in
       ];
     };
     systemd.services.keycloak = {
-      after = lib.optionals localDatabase [
-        "postgresql.service"
-        "postgresql-setup.service"
-      ];
-      requires = lib.optionals localDatabase [
-        "postgresql.service"
-        "postgresql-setup.service"
-      ];
+      # Keycloak is slow to start and nothing at start-up waits for it. nixpkgs
+      # hard-codes multi-user.target; remove this once the upstream module has
+      # an option for it. The priority still yields to a host's mkForce.
+      wantedBy = lib.mkOverride 90 [ "homelab-deferred.target" ];
+      after = lib.optionals localDatabase postgresqlUnits;
+      requires = lib.optionals localDatabase postgresqlUnits;
       environment.HOMELAB_KEYCLOAK_URL = "http://${address}:${toString cfg.settings.http-port}${
         let
           path = cfg.settings.http-relative-path or "/";
@@ -164,6 +143,20 @@ in
         MemoryMax = lib.mkDefault "1G";
       };
     };
+    homelab.catalog.keycloak = {
+      enable = lib.mkDefault true;
+      description = lib.mkDefault "Accounts and sign-in";
+      group = lib.mkDefault "Infrastructure";
+      icon = lib.mkDefault "keycloak";
+      web = {
+        site = lib.mkDefault "identity";
+        authentication = lib.mkDefault "app";
+        upstream = lib.mkDefault "http://${address}:${toString cfg.settings.http-port}";
+        gate = lib.mkDefault "unsuitable";
+        gateReason = lib.mkDefault "It is itself the sign-in service, and applications must reach it before anyone has signed in.";
+      };
+    };
+    homelab.profiles.desktop.interactiveUnits = [ "keycloak" ];
     homelab.operations = lib.mkIf localDatabase {
       postgresql.keycloak.database = cfg.database.name;
       state.keycloak = {
@@ -172,4 +165,35 @@ in
       };
     };
   };
+in
+{
+  options.services.keycloak.jvm = java.option;
+  options.services.keycloak.bootstrapRealm = {
+    enable = lib.mkEnableOption "a private first-start realm import (existing realms are preserved)";
+    localDatabase = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Provision the native local PostgreSQL database and follow its socket/port. Disable when using an externally managed database.";
+    };
+    name = lib.mkOption {
+      type = lib.types.strMatching "[a-zA-Z0-9_-]+";
+      default = "homelab";
+      description = "Realm name in the encrypted import document.";
+    };
+    file = lib.mkOption {
+      type = lib.types.str;
+      description = "Absolute runtime path to the decrypted realm JSON. Never a Nix store file.";
+    };
+    environmentFile = lib.mkOption {
+      type = lib.types.str;
+      description = "Private runtime environment file with KC_BOOTSTRAP_ADMIN_USERNAME/PASSWORD and HOMELAB_ADMIN_USERNAME/PASSWORD. The permanent administrator replaces the temporary account.";
+    };
+  };
+
+  config = lib.mkMerge [
+    (lib.mkIf (cfg.enable && javaOptions != "") {
+      systemd.services.keycloak.environment.JAVA_TOOL_OPTIONS = javaOptions;
+    })
+    (lib.mkIf (cfg.enable && bootstrap.enable) bootstrapConfig)
+  ];
 }

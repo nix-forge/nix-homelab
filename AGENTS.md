@@ -5,9 +5,9 @@ workflows, use [the workflow guide](docs/agents/workflows.md). For requirements
 and reviews, read [the tracker guide](docs/agents/issue-tracker.md). For domain
 terms, read [GLOSSARY.md](GLOSSARY.md).
 
-Reusable services belong here. Host hardware, mounts, nix-seal catalogs and
+Reusable services belong here. Host hardware, mounts, nix-seal secrets and
 backup destinations belong in the consuming system repository. VPN policy
-implementation belongs in `nix-forge/vpn-confinement`; this repository owns its
+implementation belongs in `nix-forge/wyrmhole`; this repository owns its
 consumer integration and tests.
 
 For substantial work or parallel writers, use `agent-workflow`. Keep private

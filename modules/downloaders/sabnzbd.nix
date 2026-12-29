@@ -1,7 +1,6 @@
 { config, lib, ... }:
 let
   cfg = config.homelab.apps.sabnzbd;
-  vpn = config.homelab.vpn;
 in
 {
   options.homelab.apps.sabnzbd = {
@@ -10,37 +9,34 @@ in
       default = 8080;
       description = "SABnzbd Web UI port.";
     };
-    vpn.enable = lib.mkEnableOption "VPN egress for SABnzbd in addition to provider TLS";
   };
   config = lib.mkIf cfg.enable {
-    assertions = [
-      {
-        assertion = cfg.vpn.enable -> vpn.enable;
-        message = "SABnzbd VPN requires homelab.vpn.enable.";
-      }
-    ];
     services.sabnzbd = {
       configFile = null;
       settings.misc = {
-        cache_limit = lib.mkDefault "256M";
-        direct_unpack = lib.mkDefault false;
-        direct_unpack_threads = lib.mkDefault 1;
-        host = if cfg.vpn.enable then vpn.namespace.bindAddress else "127.0.0.1";
+        host = import ../lib/vpn-address.nix config cfg;
         inherit (cfg) port;
+        # SABnzbd refuses unknown Host names while it has no login.
+        host_whitelist = lib.mkIf (config.homelab.catalog.sabnzbd.web.publicUrl != null) (
+          lib.mkDefault (lib.removePrefix "https://" config.homelab.catalog.sabnzbd.web.publicUrl)
+        );
         download_dir = "${config.homelab.storage.downloadsDir}/incomplete/sabnzbd";
         complete_dir = "${config.homelab.storage.downloadsDir}/usenet";
         enable_https_verification = lib.mkDefault true;
         inet_exposure = lib.mkDefault 0;
         max_art_tries = lib.mkDefault 3;
-        pause_on_post_processing = lib.mkDefault true;
+        # Without a limit SABnzbd writes every article to the disk separately.
+        # It lowers this one to what the machine can spare.
+        cache_limit = lib.mkDefault "1G";
+        # Continue by itself once there is space again.
+        fulldisk_autoresume = lib.mkDefault true;
+        # A film or album never contains a program. Fail such a download, so
+        # that the library manager looks for another one.
+        action_on_unwanted_extensions = lib.mkDefault 2;
+        unwanted_extensions = lib.mkDefault (import ../lib/unwanted-extensions.nix);
         permissions = "0770";
         download_free = "20G";
       };
     };
-    systemd.services.sabnzbd.vpn = {
-      inherit (cfg.vpn) enable;
-      namespace = vpn.namespace.name;
-    };
-    homelab.vpn.namespace.hostIngressPorts.tcp = lib.mkIf cfg.vpn.enable [ cfg.port ];
   };
 }

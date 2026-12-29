@@ -2,13 +2,18 @@
 let
   enabled = name: config.homelab.optional.apps.${name}.enable;
   storage = config.homelab.storage;
+  address = name: import ../lib/vpn-address.nix config config.homelab.optional.apps.${name};
 in
 {
   config = lib.mkMerge [
     (lib.mkIf (enabled "autobrr") {
       services.autobrr = {
         openFirewall = lib.mkDefault false;
-        settings.host = lib.mkDefault "127.0.0.1";
+        settings = {
+          host = lib.mkDefault (address "autobrr");
+          # Nixpkgs updates it.
+          checkForUpdates = lib.mkDefault false;
+        };
       };
       systemd.services.autobrr.serviceConfig.ReadWritePaths = [ "/var/lib/autobrr" ];
     })
@@ -16,11 +21,13 @@ in
       services.cross-seed = {
         useGenConfigDefaults = lib.mkDefault true;
         settings = {
-          host = lib.mkDefault "127.0.0.1";
+          host = lib.mkDefault (address "cross-seed");
           linkDirs = lib.mkDefault [ "${storage.downloadsDir}/cross-seed" ];
           dataDirs = lib.mkDefault [ ];
           linkType = lib.mkDefault "hardlink";
           action = lib.mkDefault "inject";
+          # Matches go straight to the client. Upstream advises against a copy.
+          outputDir = lib.mkDefault null;
           matchMode = lib.mkDefault "strict";
           skipRecheck = lib.mkDefault false;
           delay = lib.mkDefault 60;
@@ -50,7 +57,7 @@ in
       services.flaresolverr.openFirewall = lib.mkDefault false;
       systemd.services.flaresolverr = {
         environment = {
-          HOST = lib.mkDefault "127.0.0.1";
+          HOST = lib.mkDefault (address "flaresolverr");
           HEADLESS = lib.mkDefault "true";
           DISABLE_MEDIA = lib.mkDefault "true";
           LOG_LEVEL = lib.mkDefault "warning";

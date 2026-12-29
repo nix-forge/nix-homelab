@@ -1,6 +1,6 @@
 # VPN integration and security choices
 
-nix-homelab imports the locked `nix-forge/vpn-confinement` module and configures
+nix-homelab imports the locked `nix-forge/wyrmhole` module and configures
 its public options. It does not patch that dependency, replace its modules or
 install a second namespace firewall. `modules/vpn/wireguard.nix` is this
 project's adapter, despite its similar name. Input `follows` declarations share
@@ -14,14 +14,14 @@ why consumer tests remain necessary.
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `balanced` namespace with `servicePolicy = "enforced"` | Dynamic tunnel destinations remain possible, while upstream requires empty service capability sets and rejects privileged or unverified lifecycle commands, unconfined activation or inherited sockets, root execution, disabled NoNewPrivileges and service exception flags. This does not claim the destination restrictions of `highAssurance`. |
 | `allowAllTunnel` egress                                | Allows arbitrary destinations through WireGuard for dynamically discovered torrent peers. It does not allow arbitrary host-link or cleartext egress. A destination allowlist is stronger but does not fit a general torrent client.                                                                                                                |
-| Strict DNS and endpoint pinning                        | Keep resolver traffic in the tunnel and restrict WireGuard's transport endpoint. Host resolver IPC, hostname endpoints and insecure key material remain disabled.                                                                                                                                                                                  |
+| Strict DNS and endpoint pinning                        | Keep resolver traffic in the tunnel and restrict WireGuard's transport endpoint. Host resolver IPC and insecure key material remain disabled. A host name as endpoint is possible only in a provider file, and pinning then follows the addresses it resolves to.                                                                                                                                                                                  |
 | Published web ports                                    | Let trusted host processes reach selected namespace ports. This expands access compared with no host link. Application authentication remains necessary; publication does not open the LAN firewall.                                                                                                                                               |
 | Shared namespace                                       | Confined applications share a network trust domain. Use separate upstream namespaces for applications that must not communicate with each other.                                                                                                                                                                                                   |
 | Media `UMask = "0007"`                                 | Allows group-write permission compared with the VPN baseline's `0027`, so distinct download and library-manager users can manage shared files when the application creates them group-writable. Other users receive no access through this mask. Players use `0077` for private file creation and retain read-only library mounts.                 |
 | Application writable directories                       | Permit required state and media writes within filesystem sandboxes. They do not change network confinement.                                                                                                                                                                                                                                        |
 
 The enforced policy rejects `allowUnsafeCapabilities`,
-`allowPrivilegedCommands`, `allowHostSockets` or `allowRootInHighAssurance` when
+`allowPrivilegedCommands`, `allowHostSockets` or `allowRoot` when
 enabled. The policy check verifies these flags and the effective empty
 capability sets, rather than inferring safety from a profile's name. Upstream's
 baseline application hardening remains in use for downloaders; Tinyproxy selects
@@ -71,7 +71,7 @@ comes from the supplementary group and their library mounts remain read-only.
 
 ## Where improvements belong
 
-- **vpn-confinement:** namespace/firewall enforcement, DNS containment,
+- **Wyrmhole:** namespace/firewall enforcement, DNS containment,
   WireGuard lifecycle, privilege validation, diagnostics and generic security
   profiles. Improve ambiguous warnings there so every consumer benefits.
 - **nix-homelab:** application selection and attachment, UI ports, credentials,
@@ -80,11 +80,8 @@ comes from the supplementary group and their library mounts remain read-only.
 - **Consuming host:** Mullvad values, nix-seal catalog, physical mounts, access
   policy and backup destinations.
 
-The `configuration-vpn-policy` and `configuration-slskd` checks evaluate the
-effective policy for qBittorrent, slskd, both optional Usenet clients and the indexer proxy. The VPN VM
-checks real tunnel traffic, DNS, host/LAN access, tunnel failure and recovery.
-The media VM checks application startup, permissions and credential rotation.
-These checks establish specific behavior, not an independent security audit.
+Module assertions check the evaluated policy, and `homelab-vpn-status` checks the
+running system. Neither is an independent security audit.
 
 See [the operational VPN guide](vpn.md) and upstream's
-[profile decision matrix](https://github.com/nix-forge/vpn-confinement/blob/c29a28cc614f3f1751dcea004abad62d39b9471e/site/src/content/docs/guides/security-profile-decision-matrix.md).
+[profile decision matrix](https://github.com/nix-forge/wyrmhole/blob/89c05551dd022288a8ab18866e047c4665254d8e/site/content/docs/concepts/profiles.md).

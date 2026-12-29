@@ -29,7 +29,7 @@ features:
 - Shared media paths, guarded mounts, symlink-safe directory preparation,
   read-only player views and background resource limits. The host selects GPU
   devices and disk monitoring.
-- Native vpn-confinement integration and user-provided nix-seal credentials.
+- Native Wyrmhole integration and user-provided nix-seal credentials.
   Hardware, mounts, secret catalogs and backup destinations remain in the
   consuming system repository.
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 
-from common import APIError, Client, ConfigurationError
+from common import APIError, APIUnavailableError, Client, ConfigurationError
 
 
 def read_api_key():
@@ -121,16 +121,20 @@ def main():
             {"Authorization": "Bearer " + read_api_key()},
             allow_link_local_http=config.get("allowLinkLocalHttp", False),
         )
+        client.wait_ready("/api/v2/app/webapiVersion", json_response=False)
         result = reconcile(client, config, args.dry_run)
         sys.stdout.write(
             json.dumps({"dryRun": args.dry_run, **result}, sort_keys=True) + "\n"
         )
+    except APIUnavailableError as error:
+        sys.stderr.write(str(error) + "\n")
+        return 75  # EX_TEMPFAIL: systemd schedules another attempt.
     except (ConfigurationError, APIError) as error:
         sys.stderr.write(str(error) + "\n")
-        return 1
+        return 65  # EX_DATAERR: retrying cannot repair configuration.
     except OSError, ValueError, KeyError, TypeError:
         sys.stderr.write("Invalid configuration, credential or API response\n")
-        return 1
+        return 65
     return 0
 
 

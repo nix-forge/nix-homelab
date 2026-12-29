@@ -2,12 +2,14 @@
   config,
   lib,
   pkgs,
+  homelabPkgs,
   ...
 }:
 let
   selectedPostgresSocket = (import ../lib/postgresql-socket.nix) lib config.services.postgresql.settings;
   postgresSocket =
     if selectedPostgresSocket == null then "/run/postgresql" else selectedPostgresSocket;
+  postgresqlUnits = import ../lib/postgresql-units.nix;
   cfg = config.services.wardrowbe;
   inherit (lib) mkOption types;
   ollamaHost = config.services.ollama.host;
@@ -109,8 +111,8 @@ in
   imports = [ ./wardrowbe-codex.nix ];
   options.services.wardrowbe = {
     enable = lib.mkEnableOption "native Wardrowbe wardrobe planner";
-    backendPackage = lib.mkPackageOption pkgs "wardrowbe-backend" { };
-    frontendPackage = lib.mkPackageOption pkgs "wardrowbe-frontend" { };
+    backendPackage = lib.mkPackageOption homelabPkgs "wardrowbe-backend" { };
+    frontendPackage = lib.mkPackageOption homelabPkgs "wardrowbe-frontend" { };
     publicUrl = mkOption {
       type = types.strMatching "https://[^/?#@[:space:]]+(/[^?#[:space:]]*[^/?#[:space:]])?";
       example = "https://wardrobe.example.org";
@@ -312,6 +314,19 @@ in
         maxmemory-policy = "noeviction";
       };
     };
+    homelab.catalog.wardrowbe = {
+      enable = lib.mkDefault true;
+      title = lib.mkDefault "Wardrobe";
+      description = lib.mkDefault "Plan outfits from your own clothes";
+      group = lib.mkDefault "Household";
+      icon = lib.mkDefault "mdi-hanger";
+      web = {
+        site = lib.mkDefault "wardrobe";
+        authentication = lib.mkDefault "app";
+        upstream = lib.mkDefault "http://127.0.0.1:${toString cfg.frontendPort}";
+        gate = lib.mkDefault "possible";
+      };
+    };
     homelab.operations = {
       state.wardrowbe = {
         paths = [
@@ -343,8 +358,8 @@ in
     systemd.services = {
       wardrowbe-migrate = {
         description = "Apply Wardrowbe PostgreSQL migrations";
-        requires = [ "postgresql.service" ];
-        after = [ "postgresql.service" ];
+        requires = postgresqlUnits;
+        after = postgresqlUnits;
         environment = sharedEnvironment;
         serviceConfig = commonService // {
           Type = "oneshot";
@@ -400,8 +415,8 @@ in
       };
       wardrowbe-backup = {
         description = "Export Wardrowbe PostgreSQL database";
-        after = [ "postgresql.service" ];
-        requires = [ "postgresql.service" ];
+        after = postgresqlUnits;
+        requires = postgresqlUnits;
         serviceConfig = {
           Type = "oneshot";
           User = "postgres";

@@ -1,6 +1,9 @@
 {
   imports = [
     ./apps.nix
+    ./service-catalog.nix
+    ./service-policy.nix
+    ./deferred.nix
     ./profiles.nix
     ./readiness
     ./integration
@@ -22,7 +25,12 @@
     ./services/bookorbit.nix
     ./services/postgresql.nix
     ./services/keycloak.nix
+    ./services/komga.nix
+    ./services/stirling-pdf.nix
     ./services/wardrowbe.nix
+    ./vpn/applications.nix
+    ./vpn/status.nix
+    ./vpn/host-services.nix
     ./vpn/wireguard.nix
     ./vpn/egress-policy.nix
   ];

@@ -11,7 +11,7 @@ in
       enable = true;
       services.autobrr = {
         kind = "autobrr";
-        url = "http://127.0.0.1:${toString config.services.autobrr.settings.port}";
+        inherit (config.homelab.catalog.autobrr.endpoint) url;
         apiKeyFile = secret "autobrr-api-key";
         mode = "managed";
         settings = {

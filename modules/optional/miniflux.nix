@@ -5,11 +5,13 @@
   ...
 }:
 let
+  site = config.homelab.catalog.miniflux.web;
   enabled = config.homelab.optional.apps.miniflux.enable;
   cfg = config.homelab.optional.miniflux;
   service = config.services.miniflux;
   stateDir = "/var/lib/homelab-miniflux";
   generatedCredentialsFile = "${stateDir}/admin.env";
+  generatedPasswordFile = "${stateDir}/admin-password";
   credentialsFile =
     if cfg.adminCredentialsFile == null then generatedCredentialsFile else cfg.adminCredentialsFile;
   bootstrapMarker = "${stateDir}/initial-feeds-imported";
@@ -28,10 +30,12 @@ let
     name = "homelab-miniflux-credentials";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.gnused
       pkgs.openssl
     ];
     text = (import ../../lib/render-text.nix) ./scripts/homelab-miniflux-credentials.sh {
       lib_escapeShellArg_generatedCredentialsFile = lib.escapeShellArg generatedCredentialsFile;
+      lib_escapeShellArg_generatedPasswordFile = lib.escapeShellArg generatedPasswordFile;
     };
   };
   bootstrap = pkgs.writers.writePython3Bin "homelab-miniflux-bootstrap" {
@@ -141,18 +145,29 @@ in
       }
     ];
 
+    homelab.credentials.accounts.miniflux = lib.mkIf (cfg.adminCredentialsFile == null) {
+      title = "Miniflux";
+      url = if site.publicUrl != null then site.publicUrl else site.upstream;
+      username = "admin";
+      passwordFile = generatedPasswordFile;
+    };
+
     services.miniflux = {
       enable = true;
       adminCredentialsFile = credentialsFile;
       config = {
         LISTEN_ADDR = lib.mkDefault "127.0.0.1:18080";
         CREATE_ADMIN = true;
+        BASE_URL = lib.mkIf (site.publicUrl != null) (lib.mkDefault site.publicUrl);
         POLLING_FREQUENCY = lib.mkDefault 60;
         POLLING_LIMIT_PER_HOST = lib.mkDefault 2;
         WORKER_POOL_SIZE = lib.mkDefault 4;
         DATABASE_MAX_CONNS = lib.mkDefault 5;
-        CLEANUP_ARCHIVE_READ_DAYS = lib.mkDefault 30;
-        CLEANUP_ARCHIVE_UNREAD_DAYS = lib.mkDefault 90;
+        HTTPS = lib.mkIf (site.publicUrl != null) (lib.mkDefault 1);
+        # Record the address of the reader instead of the local proxy.
+        TRUSTED_REVERSE_PROXY_NETWORKS = lib.mkIf (site.publicUrl != null) (lib.mkDefault "127.0.0.1/32");
+        # Passkeys need HTTPS.
+        WEBAUTHN = lib.mkIf (site.publicUrl != null) (lib.mkDefault 1);
       };
     };
     services.postgresql.enableTCPIP = lib.mkDefault false;
@@ -213,7 +228,7 @@ in
         };
         homelab-miniflux-content-upgrade = lib.mkIf upgradeEnabled {
           description = "Upgrade Miniflux article fetching and repair recent unread excerpts once";
-          wantedBy = [ "multi-user.target" ];
+          wantedBy = [ "homelab-deferred.target" ];
           requires = [
             "miniflux.service"
           ]
@@ -254,7 +269,7 @@ in
         };
         homelab-miniflux-bootstrap = lib.mkIf (cfg.initialFeeds != [ ]) {
           description = "Import the initial curated Miniflux feeds once";
-          wantedBy = [ "multi-user.target" ];
+          wantedBy = [ "homelab-deferred.target" ];
           requires = [ "miniflux.service" ];
           after = [
             "miniflux.service"

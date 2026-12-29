@@ -176,6 +176,16 @@ class Client:
                 sleep(2)
 
 
+def record_claimed(claimed):
+    """Tell the service manager whether the application has an administrator.
+
+    The answer lasts only for this run. Without one the site stays as it is,
+    because an unreachable application says nothing about its accounts.
+    """
+    marker = Path(os.environ["RUNTIME_DIRECTORY"]) / "claimed"
+    marker.write_text("yes" if claimed else "no", encoding="utf-8")
+
+
 def merge(current, values):
     result = copy.deepcopy(current)
     for key, value in values.items():

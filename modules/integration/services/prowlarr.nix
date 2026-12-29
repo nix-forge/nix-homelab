@@ -196,6 +196,12 @@ let
         description = "Install the declared API key into the local native Prowlarr service.";
       };
       hostProxy = optional hostProxyType "Global Prowlarr SOCKS5 proxy for definition updates and other nonlocal requests.";
+      refuseTorrentRedirects = mkOption {
+        type = types.bool;
+        default = config.homelab.vpn.enable;
+        defaultText = lib.literalExpression "config.homelab.vpn.enable";
+        description = "Turn off the Redirect setting of torrent sources. With it, a library manager fetches torrent files from the tracker itself, outside the VPN.";
+      };
       mode = mkOption {
         type = types.enum [
           "bootstrap"
@@ -366,16 +372,7 @@ let
   )
   ++ lib.concatMap (indexer: lib.attrValues indexer.secretFields) (lib.attrValues prowlarr.indexers);
   runtimePath = path: lib.hasPrefix "/" path && !(lib.hasPrefix "/nix/store" path);
-  sensitiveField =
-    name:
-    lib.any (fragment: lib.hasInfix fragment (lib.toLower name)) [
-      "apikey"
-      "cookie"
-      "passkey"
-      "password"
-      "secret"
-      "token"
-    ];
+  validSecretReferences = import ../../lib/secret-references.nix lib;
 in
 {
   options.homelab.integrations.prowlarr = mkOption {
@@ -400,15 +397,17 @@ in
         prowlarr.after
         ++ map (app: "homelab-integrate-${app.manager}.service") (lib.attrValues knownApplications)
       );
-      extraSettings = lib.optionalAttrs (prowlarr.hostProxy != null) {
-        hostProxy = {
-          enabled = true;
-          type = "socks5";
-          inherit (prowlarr.hostProxy) host port username;
-          password = secret prowlarr.hostProxy.passwordFile;
-          bypassLocalAddresses = true;
+      extraSettings =
+        lib.optionalAttrs prowlarr.refuseTorrentRedirects { refuseTorrentRedirects = true; }
+        // lib.optionalAttrs (prowlarr.hostProxy != null) {
+          hostProxy = {
+            enabled = true;
+            type = "socks5";
+            inherit (prowlarr.hostProxy) host port username;
+            password = secret prowlarr.hostProxy.passwordFile;
+            bypassLocalAddresses = true;
+          };
         };
-      };
       resources =
         (tagResources allTags)
         ++ (map applicationResource (lib.attrValues knownApplications))
@@ -454,7 +453,7 @@ in
     ++ lib.mapAttrsToList (name: indexer: {
       assertion =
         builtins.length indexer.tags == builtins.length (lib.unique indexer.tags)
-        && lib.all (field: !(sensitiveField field)) (builtins.attrNames indexer.fields)
+        && validSecretReferences indexer.fields
         && lib.all (field: !(indexer.fields ? ${field})) (builtins.attrNames indexer.secretFields);
       message = "Prowlarr indexer ${name} has duplicate tags, a literal sensitive field, or overlapping public and secret fields.";
     }) prowlarr.indexers;
