@@ -158,7 +158,7 @@ in
     system.build.jellyfinCaptionSetup = program;
     systemd.services.homelab-caption-setup = {
       description = "Seed adjustable Moonfin captions for selected accounts";
-      wantedBy = [ "multi-user.target" ];
+      wantedBy = [ "homelab-deferred.target" ];
       requires = [ "jellyfin.service" ] ++ cfg.readyUnits;
       after = [ "jellyfin.service" ] ++ cfg.readyUnits;
       serviceConfig = {

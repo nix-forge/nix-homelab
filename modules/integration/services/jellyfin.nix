@@ -37,6 +37,11 @@ let
         type = types.nonEmptyListOf pathType;
         description = "Absolute media locations owned by this named library.";
       };
+      keepExtraPaths = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Keep folders added to this library outside this declaration. Otherwise managed mode detaches them. Media files are never deleted.";
+      };
       enableRealtimeMonitor = optional types.bool "Watch supported filesystems for library changes.";
       enableChapterImageExtraction = optional types.bool "Allow chapter-image extraction for this library.";
       extractChapterImagesDuringLibraryScan = optional types.bool "Extract chapter images during full scans.";
@@ -271,7 +276,7 @@ let
     }
     // library.extraOptions;
   library = item: {
-    inherit (item) collectionType paths;
+    inherit (item) collectionType paths keepExtraPaths;
     options = libraryOptions item;
   };
   user = item: {

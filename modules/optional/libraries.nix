@@ -7,6 +7,7 @@
 let
   enabled = name: config.homelab.optional.apps.${name}.enable;
   storage = config.homelab.storage;
+  shelfmark = config.homelab.optional.apps.shelfmark;
 in
 {
   config = lib.mkMerge [
@@ -31,9 +32,14 @@ in
       services.shelfmark = {
         openFirewall = lib.mkDefault false;
         environment = {
-          FLASK_HOST = lib.mkDefault "127.0.0.1";
+          FLASK_HOST = lib.mkDefault (import ../lib/vpn-address.nix config shelfmark);
           AUTH_METHOD = lib.mkDefault "builtin";
           INGEST_DIR = lib.mkDefault "${storage.libraryDir}/books";
+          DESTINATION_AUDIOBOOK = lib.mkDefault "${storage.libraryDir}/audiobooks";
+          # One folder per book, which Kavita and Audiobookshelf expect.
+          FILE_ORGANIZATION = lib.mkDefault "organize";
+          FILE_ORGANIZATION_AUDIOBOOK = lib.mkDefault "organize";
+          TEMPLATE_ORGANIZE = lib.mkDefault "{Author}/{Title} ({Year})/{Title}";
           HARDLINK_TORRENTS = lib.mkDefault "false";
           CERTIFICATE_VALIDATION = lib.mkDefault "enabled";
           PROWLARR_AUTO_EXPAND = lib.mkDefault "false";
@@ -41,6 +47,10 @@ in
           # Shelfmark's upstream default removes a completed Usenet job after
           # import. Preserve it unless the host explicitly accepts deletion.
           PROWLARR_USENET_ACTION = lib.mkDefault "copy";
+        }
+        // lib.optionalAttrs shelfmark.vpn.enable {
+          # The VPN admits its own resolver only.
+          CUSTOM_DNS = lib.mkDefault "system";
         };
       };
     })

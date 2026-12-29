@@ -5,69 +5,40 @@
   ...
 }:
 let
-  catalog = import ../catalog.nix;
+  catalog = (import ../catalog.nix).optional;
   cfg = config.homelab.optional;
   storage = config.homelab.storage;
-  names = builtins.attrNames catalog.optional;
+  names = builtins.attrNames catalog;
   enabled = name: cfg.apps.${name}.enable;
   selected = lib.filter enabled names;
-  nativeSelected = lib.filter (name: catalog.optional.${name}.nativeService or true) selected;
-  withMediaAccess =
-    access: lib.filter (name: (catalog.optional.${name}.mediaAccess or null) == access) selected;
-  readers = withMediaAccess "reader";
-  writers = withMediaAccess "writer";
+  nativeSelected = lib.filter (name: catalog.${name}.nativeService or true) selected;
+  withRole = access: lib.filter (name: (catalog.${name}.media or null) == access) selected;
+  readers = withRole "reader";
+  writers = withRole "writer";
   media = readers ++ writers;
-  units = lib.concatMap (
-    name:
-    if name == "immich" then
-      [ "immich-server" ]
-      ++ lib.optional config.services.immich.machine-learning.enable "immich-machine-learning"
-    else if name == "paperless" then
-      [
-        "paperless-web"
-        "paperless-consumer"
-        "paperless-task-queue"
-        "paperless-scheduler"
-      ]
-    else if name == "karakeep" then
-      [
-        "homelab-karakeep-secrets"
-        "karakeep-init"
-        "karakeep-web"
-        "karakeep-workers"
-        "karakeep-browser"
-        "meilisearch"
-      ]
-    else if name == "miniflux" then
-      lib.optional (cfg.miniflux.adminCredentialsFile == null) "homelab-miniflux-credentials"
-      ++ [
-        "homelab-miniflux-bootstrap"
-        "miniflux"
-      ]
-    else if name == "freshrss" then
-      [
-        "freshrss-config"
-        "freshrss-updater"
-        "homelab-freshrss-bootstrap"
-      ]
-      ++ lib.optional (config.services.freshrss.pool != null) "phpfpm-${config.services.freshrss.pool}"
-    else if name == "scrutiny" then
-      [ "scrutiny" ]
-    else
-      [ name ]
-  ) selected;
+  units = lib.concatMap (name: config.homelab.catalog.${name}.units) (
+    lib.filter (name: catalog.${name}.sandbox or true) selected
+  );
+  # Applications that answer a person keep the default weight.
+  interactive = lib.concatMap (name: config.homelab.catalog.${name}.units) (
+    lib.filter (name: (catalog.${name}.tier or null) == "interactive") selected
+  );
+  shelfmarkDirs = lib.unique [
+    config.services.shelfmark.environment.INGEST_DIR
+    config.services.shelfmark.environment.DESTINATION_AUDIOBOOK
+  ];
   guardedDirs =
     lib.optionals (enabled "cross-seed") config.services.cross-seed.settings.linkDirs
     ++ lib.optionals (enabled "sonarr-anime") [
       "${storage.libraryDir}/anime"
       "${storage.libraryDir}/.recycle/sonarr-anime"
     ]
-    ++ lib.optionals (enabled "shelfmark") [ config.services.shelfmark.environment.INGEST_DIR ]
+    ++ lib.optionals (enabled "shelfmark") shelfmarkDirs
     ++ lib.optionals (enabled "pinchflat") [ config.services.pinchflat.mediaDir ];
 in
 {
   options.homelab.optional.apps = lib.genAttrs names (name: {
-    enable = lib.mkEnableOption "${name} with private homelab defaults";
+    enable = lib.mkEnableOption "${catalog.${name}.title} with private homelab defaults";
   });
   config = lib.mkMerge [
     (lib.mkIf (selected != [ ]) {
@@ -77,16 +48,19 @@ in
       });
       # Preserve upstream sandbox exceptions, including browser and JIT runtimes.
       systemd.services = lib.genAttrs units (name: {
-        serviceConfig = {
-          CPUWeight = lib.mkDefault 25;
-          IOWeight = lib.mkDefault 25;
-          Nice = lib.mkDefault 10;
-          NoNewPrivileges = lib.mkDefault true;
-          ProtectHome = lib.mkDefault (name != "syncthing");
-          PrivateTmp = lib.mkDefault true;
-          ProtectSystem = lib.mkDefault (if name == "syncthing" then "full" else "strict");
-          RestrictSUIDSGID = lib.mkDefault true;
-        };
+        serviceConfig =
+          lib.optionalAttrs (!builtins.elem name interactive) {
+            CPUWeight = lib.mkDefault 25;
+            IOWeight = lib.mkDefault 25;
+            Nice = lib.mkDefault 10;
+          }
+          // {
+            NoNewPrivileges = lib.mkDefault true;
+            ProtectHome = lib.mkDefault (name != "syncthing");
+            PrivateTmp = lib.mkDefault true;
+            ProtectSystem = lib.mkDefault (if name == "syncthing" then "full" else "strict");
+            RestrictSUIDSGID = lib.mkDefault true;
+          };
       });
     })
     (lib.mkIf (media != [ ]) {
@@ -142,7 +116,7 @@ in
           BindReadOnlyPaths = [ storage.libraryDir ];
         }
         // lib.optionalAttrs (name == "shelfmark") {
-          ReadWritePaths = [ config.services.shelfmark.environment.INGEST_DIR ];
+          ReadWritePaths = shelfmarkDirs;
           BindReadOnlyPaths = [ storage.downloadsDir ];
         }
         // lib.optionalAttrs (name == "pinchflat") {

@@ -77,11 +77,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1797460341,
-        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
+        "lastModified": 1798133650,
+        "narHash": "sha256-2rvXFYkA23euPm2t5DRYd3QPDFRqZ29gRciOCJCUpuU=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
+        "rev": "cdaea047fcab9e534ffff5011e32872ec500665d",
         "type": "github"
       },
       "original": {
@@ -136,7 +136,7 @@
         "nixpkgs-personal": "nixpkgs-personal",
         "systems": "systems_2",
         "treefmt-nix": "treefmt-nix",
-        "vpn-confinement": "vpn-confinement"
+        "wyrmhole": "wyrmhole"
       }
     },
     "systems": {
@@ -189,7 +189,7 @@
         "type": "github"
       }
     },
-    "vpn-confinement": {
+    "wyrmhole": {
       "inputs": {
         "flake-parts": [
           "flake-parts"
@@ -199,16 +199,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797257768,
-        "narHash": "sha256-TKgITKoqbXHQmgi/KpbmyrHcOsnN+8B+Ru4ijgD+NLM=",
+        "lastModified": 1798180376,
+        "narHash": "sha256-w+BNSg85NvfhvtGaMTIGVJh1OiGheZiEWNY/h/DYMWY=",
         "owner": "nix-forge",
-        "repo": "vpn-confinement",
-        "rev": "f7e93808ca6cfc3250314d6b60a09140f9d9b4d8",
+        "repo": "wyrmhole",
+        "rev": "89c05551dd022288a8ab18866e047c4665254d8e",
         "type": "github"
       },
       "original": {
         "owner": "nix-forge",
-        "repo": "vpn-confinement",
+        "repo": "wyrmhole",
         "type": "github"
       }
     }

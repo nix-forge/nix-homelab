@@ -16,11 +16,31 @@ prepare/cleanup hooks are retained.
 
 Before Restic reads files, the integration records active writer units, stops
 those writers, resolves DynamicUser state symlinks, and copies directories with
-ownership, modes and timestamps into private staging. It restarts only the
-previously active writers before the network backup begins. A manifest records
-original paths and the copies' relative paths. Systemd cleanup also resumes
-writers after an interrupted staging command. Failure to copy a required state
-directory fails the backup; a partial copy is not presented as successful.
+ownership, modes and timestamps into private staging. It restarts what was
+running before the network backup begins. A manifest records original paths and
+the copies' relative paths. Systemd cleanup also resumes writers after an
+interrupted staging command. Failure to copy an existing state directory fails
+the backup; a partial copy is not presented as successful.
+
+Timers, paths and sockets outside the inventory that could start a writer are
+found through systemd's dependency lists and stopped for the copy. Services that
+stop because they require a writer are restarted with it. After the copy, any
+writer that started in the meantime fails the backup and the copy is discarded.
+A runtime mask is not used because systemd prefers NixOS unit files in
+`/etc/systemd/system` over masks in `/run/systemd/system`.
+
+A one-shot job that is running when the backup begins is stopped and named in
+the journal, but not restarted; its timer or a unit that requires it runs it
+again. Start it by hand if it has neither. Each unit is restarted separately. If
+one does not start, the journal names it, the completed copy is kept and the
+backup continues. Check for `did not restart` messages after a backup, because
+this does not fail the Restic unit. When `recovery.py` is run directly, exit
+status 4 has the same meaning and 1 means that staging failed.
+
+A state directory that has not been created yet is reported as a warning and
+listed under `absent` in the manifest entry; it does not fail the backup.
+Dangling links, unreadable directories and copy errors still do. Error messages
+name the inventory entry, unit and step, and omit command output.
 
 Staging defaults to `/var/lib/homelab-recovery`, mode 0700. It needs enough free
 space for application state; reflinks reduce copies where the filesystem
@@ -41,22 +61,23 @@ and timer units stop alongside application writers to prevent API mutations
 during staging. Recyclarr’s timer is stopped for the same reason. Media
 payloads, host secret catalogs, external databases, and caches are separate
 decisions. Immich and Paperless include their native media/document directories
-and writers. Immich requires a matching logical PostgreSQL export when backup
-integration is enabled. Paperless's default SQLite database is included with its
+and writers. PostgreSQL databases that Immich, Paperless, Mealie or Vaultwarden
+keep on this host are exported automatically. Paperless's default SQLite database is included with its
 state; declare `paperlessDatabase = "postgresql"` when a private environment
 file selects an external database. Public native DBHOST settings are detected
 automatically.
 
-Configure explicit database destinations in the host:
+Declare other databases, such as one on another machine, in the host:
 
 ```nix
 homelab.operations.postgresql.immich = {
   database = "immich";
-  local = true;
+  local = false;
+  host = "database.example";
+  user = "backup_operator";
+  passwordFile = "/run/nix-seal/system/secrets/pgpass";
+  caFile = "/run/nix-seal/system/secrets/database-ca";
 };
-# For a remote database instead: local = false; host = "database.example";
-# user = "backup_operator"; passwordFile = "/run/nix-seal/system/secrets/pgpass";
-# caFile = "/run/nix-seal/system/secrets/database-ca";
 ```
 
 The dump runs after stopping application writers and before copying their state.
@@ -80,6 +101,41 @@ The built-in copy includes configured media originals: budget capacity and
 maintenance time for them, or use an explicitly reviewed filesystem snapshot
 strategy through the host hook. Reflinks help only on supporting filesystems.
 
+### Restore an application
+
+`homelab-restore` brings back the state directories and local databases of one
+or more applications from the backup job:
+
+```sh
+sudo homelab-restore mealie                     # show what would change
+sudo homelab-restore mealie --replace           # do it
+sudo homelab-restore mealie --snapshot 1a2b3c4d --replace
+```
+
+The names are those in `/etc/homelab/state-inventory.json`. The command names
+the backup it chose, extracts only what it needs, stops the application,
+exchanges the directories and databases, and starts what was running. The
+previous directories and databases stay beside the restored ones with
+`before-restore` in their names. They take up space until you delete them, and
+the command prints how. If a step fails or you interrupt it, everything goes
+back to how it was. Files are given to the accounts with the same names when
+this host numbers them differently.
+
+`latest` means the latest backup of this computer. On a replacement with another
+name, add `--host` and the old name. A backup and a restore never run together:
+the restore asks you to try again, and the backup waits.
+
+It refuses to replace a directory that has another file system mounted at or
+below it, since moving the directory would move that disk too. It does not bring
+back media files, secrets that a secret manager provides, or a
+database on another server. Restore an application with the version that wrote
+the backup or a newer one. Restore `credentials` together with the applications
+on a new machine, since they share keys, then restart the machine. For a copy
+you extracted yourself, pass the directory that contains `manifest.json` with
+`--from`.
+
+### Restore a database by itself
+
 After extracting a trusted backup into an empty directory, stop every inventory
 writer and timer and restore the database into its existing host-created target:
 
@@ -89,8 +145,10 @@ homelab-restore-postgresql immich /srv/restore-drill/path/databases/immich.dump 
 
 This attended command requires the explicit `--replace` argument, refuses active
 writers, and performs a transactional `pg_restore` with the archived ownership
-and permissions. It replaces objects in the selected database; use an isolated
-restore host first. Restore media/state directories from the same recovery copy
+and permissions. It replaces objects in the selected database but keeps tables that
+are newer than the archive, which can stop a later migration. For a local
+database prefer `homelab-restore`, which recreates it. Use an isolated restore
+host first. Restore media/state directories from the same recovery copy
 before resuming writers. Preserve the matching PostgreSQL/application revisions,
 database roles, extensions and nix-seal recovery material. Immich needs its
 vector extension and Paperless needs its document originals; a SQL dump alone is
@@ -104,17 +162,18 @@ restic-homelab check --read-data-subset=5%
 restic-homelab restore latest --target /srv/restore-drill
 ```
 
-Inspect `manifest.json` under the restored staging path. Stop all listed
-writers, restore each copied directory to its recorded original location with
-ownership preserved, and restart services in dependency order. Establish
-DynamicUser state directories using the matching NixOS generation before
-restoring them; old dynamic numeric IDs are not a portable ownership contract.
-Maintainerr also requires the original dedicated service UID when restoring its
-private state; retain that assignment in the host repository. Verify database integrity, application users and
-settings, and a permitted sample playback. A restored torrent queue also needs
-its matching download payload or an attended recheck. Keep automatic acquisition
-paused during validation. Never overwrite a live directory as a casual
-verification step.
+Inspect `manifest.json` under the restored staging path. Paths listed under
+`absent` had no data when the copy was made. Stop all listed writers, restore
+each copied directory to its recorded original location with ownership
+preserved, and restart services in dependency order. Establish DynamicUser state
+directories using the matching NixOS generation before restoring them; old
+dynamic numeric IDs are not a portable ownership contract. Maintainerr also
+requires the original dedicated service UID when restoring its private state;
+retain that assignment in the host repository. Verify database integrity,
+application users and settings, and a permitted sample playback. A restored
+torrent queue also needs its matching download payload or an attended recheck.
+Keep automatic acquisition paused during validation. Never overwrite a live
+directory as a casual verification step.
 
 For Maintainerr, run the read-only SQLite and UID check against the restored
 `data` directory before starting an isolated service. Substitute the path from
@@ -183,6 +242,9 @@ mounts or an absent directory trigger the pause policy instead of measuring a
 parent filesystem. Tune `pauseBytes` for simultaneous download, unpack, import
 and backup working space. `resumeBytes` must be higher to avoid repeated
 toggling. The timer runs a minute after completion of the preceding check.
+Successful checks are not logged; a failed one is.
+`systemctl list-timers homelab-storage-pressure.timer` shows when the last check
+ran.
 
 The guard supports qBittorrent v5 and SABnzbd. qBittorrent's runtime credential
 file is a JSON object with `username` and `password`; SABnzbd's file is its raw
@@ -217,14 +279,32 @@ sudo homelab-doctor
 sudo homelab-doctor --json
 ```
 
+Run it after a switch as well: jobs that configure applications start with
+`homelab-deferred.target`, so a switch returns before they finish and does not
+report one that fails.
+
 Exit status 0 is healthy, 1 degraded, 2 unsafe, and 3 inconclusive. The doctor
 checks required mounts and free space, performs a temporary cross-directory
 hardlink, reads declared systemd job results, verifies backup-marker freshness,
-and rejects a local Restic repository on the staging filesystem. When VPN is
-enabled it checks the newest WireGuard handshake and resolves
-`monitoring.health.vpnDnsProbeHost` inside the namespace. It also inspects
+and rejects a local Restic repository on the staging filesystem. It reports free
+space below `/var/lib` and applications that failed or keep restarting. When VPN
+is enabled it runs
+[`homelab-vpn-status`](vpn.md#see-whether-the-vpn-is-connected) and reports an
+outage as degraded. It also inspects
 declared loopback endpoint ports with `ss` and reports a non-loopback listener
 as unsafe. Temporary hardlink files are removed even after failure.
+
+Each check that is not healthy is followed by the units concerned and the next
+commands to run, such as `systemctl status <unit>`. The JSON report carries the
+same commands in `next`, unit details in `problems`, and `pending` for a check
+that is waiting for its first run.
+
+A job that has not run since boot is inconclusive while it can still run: during
+the first 15 minutes, or for as long as one of its timers is waiting. After that
+it is degraded, because nothing will start it. A backup job is healthy without a
+run since boot while its success marker is within policy. The doctor omits the
+backup and pressure marker checks when health monitoring is disabled, because
+nothing updates the markers then.
 
 The backup marker proves only that the configured systemd backup unit completed
 successfully within policy. It does not replace `restic check`, an isolated
@@ -238,8 +318,8 @@ and Homepage links. Override `healthUrl` independently of the dashboard `url`.
 Default root-page probes establish HTTP availability; they do not establish an
 authenticated workflow. Declare useful application health APIs and conditions
 rather than relying on a login page returning HTTP 200. Both listeners default
-to loopback with no firewall opening. Homepage gets no Docker socket or
-application API credentials. Set native allowed-host and URL options when a
+to loopback with no firewall opening. Homepage gets no Docker socket, and no
+application credentials unless you enable widgets. Set native allowed-host and URL options when a
 private reverse proxy is added. Dashboard endpoint URLs must be reachable by the
 browser; use the private proxy URL when the viewer is on another machine.
 
@@ -251,16 +331,53 @@ dashboard's own route is monitored but omitted from its cards. Add services on
 other hosts through `dashboard.catalog.<name>.url`; use `title`, `description`,
 `group`, and `icon` only when their defaults need refinement. `visible = false`
 hides a card while retaining its probe; `monitor = false` omits the HTTPS probe.
-Restricted sites appear under Desktop only or Restricted. An exposed dashboard
+Sites that admit fewer devices than the rest of the LAN appear under This
+server only or Restricted. An exposed dashboard
 rejects a clickable local site that excludes any approved client CIDR unless
 its catalog entry sets `allowRestricted = true`; `visible = false` is suitable
 while an account is being enrolled. `groupOrder` and `groupColumns` control
 presentation without supplying a second list of services. Without LAN
 HTTPS, the existing endpoint inventory remains the Homepage source.
 
-To expose Homepage through the private nginx HTTPS route, enable
-`dashboard.exposeViaLanHttps` and provide `dashboard.authEnvironmentFile` at
-runtime with `HOMEPAGE_AUTH_SECRET` and `HOMEPAGE_AUTH_PASSWORD`. The module
+### What the page shows
+
+Titles, descriptions, icons and sections come from the
+[service catalog](service-catalog.md). Sections used for administration move to
+a second tab; `dashboard.tabs` renames or disables it. Tabs tidy the page. They
+do not restrict who can open a link.
+
+The Server card answers three questions in plain words: whether backups are
+recent, how much space is left, and whether anything needs attention. Each
+application card has a light for whether its private address answers. Gatus
+remains the source for alerts.
+
+Cards can show live numbers. Set `dashboard.widgets.reuseIntegrationKeys` to
+reuse the API keys already declared for integration, or name separate files:
+
+```nix
+homelab.operations.dashboard.widgets.credentials = {
+  immich.key = "/run/secrets/homepage-immich";
+};
+```
+
+Jellyfin and Seerr sign in with a password during integration, so their numbers
+need a key you create in the application and name under `widgets.credentials`.
+
+Homepage can then do anything those keys allow, so prefer limited accounts where
+an application offers them. Keys travel as systemd credentials and never enter
+the Nix store. A Sonarr, Radarr or Lidarr widget also fills a release calendar.
+
+The logos of catalog applications and common devices come from this host, so
+opening the page tells no icon network and works without internet access. Any
+other named icon loads from jsDelivr. Set `icon` to an address or a path to
+avoid that, or `dashboard.localIcons = false` to load every logo from the
+network.
+
+### Reach the dashboard from other devices
+
+Enable `dashboard.exposeViaLanHttps`. With the sign-on page enabled, the
+dashboard uses it. Otherwise provide `dashboard.authEnvironmentFile` at runtime
+with `HOMEPAGE_AUTH_SECRET` and `HOMEPAGE_AUTH_PASSWORD`. The module
 registers the dashboard site, sets the exact allowed host, enables Homepage
 password authentication, and rate limits login requests. The host still owns
 DNS, ACME, firewall and client CIDRs. The module rejects HTTP card URLs in this
@@ -308,38 +425,11 @@ names and request details.
 [ntfy access configuration](https://docs.ntfy.sh/config/),
 [Gatus notification configuration](https://github.com/TwiN/gatus#configuring-ntfy-alerts).
 
-## LAN HTTPS for applications with native authentication
+## Private access with Caddy
 
-`homelab.operations.lanHttps` creates opt-in nginx virtual hosts named
-`<site>.<domain>`. The host supplies the DNS domain, private listen addresses,
-permitted client CIDRs, a certificate covering every selected name, and its
-firewall policy. The module forwards to declared private HTTP backends, preserves
-the original hostname and scheme, supports WebSockets, and can disable buffering
-for media streams. Keep each backend's own authentication enabled and its direct
-listener private. Do not publish unauthenticated dashboards or service APIs with
-this module. Use `homelab.operations.access` when a separate login gate is needed;
-both modules cannot own the same HTTPS port on one host.
-
-Declare one site per enabled browser application. The module checks that the
-selected ACME certificate includes each site's exact name or a wildcard for
-the domain. Upstreams must be literal private IPv4 endpoints with a port;
-listener addresses and client CIDRs must be IP literals. Wildcard listeners and
-all-client CIDRs are rejected. These checks run at evaluation time, but the host
-still owns DNS resolution, certificate renewal, firewall rules, and verification
-that the application's native login is active. Services without a browser UI
-need no HTTPS virtual host. Internal API clients can continue using private HTTP
-endpoints with their own credentials.
-
-For a DNS-01 certificate, the host owns ACME and its DNS provider credential.
-One zone-scoped token can renew a certificate covering several service names;
-the module does not need a token for each service. Use explicit DNS records and
-certificate names. A private LAN can publish DNS-only records pointing to its
-private address without making the service reachable from the Internet. Restrict
-the host firewall and reverse proxy to the intended LAN. See [Cloudflare's API
-token scope guide](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)
-and [Let's Encrypt's DNS-01 documentation](https://letsencrypt.org/docs/challenge-types/).
-
-## Private access
+[Private HTTPS](private-https.md) can place a sign-on page in front of selected
+sites and is the better starting point. This older profile puts every backend
+behind Caddy and Authelia. Only one of them can own port 443.
 
 `homelab.operations.access` configures native Caddy and Authelia together.
 [The complete example](../examples/operations.nix) supplies each required input
@@ -397,15 +487,36 @@ application-specific compatibility checks before placing them behind this gate.
 ### Operational health
 
 Enabling monitoring also enables a loopback-only `/health` endpoint on port 9086
-and registers it with Gatus. It returns only boolean backup, storage and job
-status. The backup timestamp updates through systemd `OnSuccess` after the full
-Restic unit succeeds; missing, future or older-than-36-hour timestamps fail.
-Configure `homelab.operations.monitoring.health.backupMaxAgeSeconds` for the
-host schedule. Failed backup, integration or pressure units fail job health.
-Storage health checks the pressure policy's actual required mounts and available
-space. Tune its thresholds for the host disk. This detects failed units and
-stale backups; it does not infer successful provider delivery from a running
-service. Set `monitoring.health.enable = false` to omit this endpoint.
+and registers it with Gatus. It returns only boolean backup, pressure, storage
+and job status, with HTTP status 200 when all are true and 503 otherwise. A
+check that is waiting for its first run after boot counts as true. A check that
+could not be read counts as false. The backup timestamp updates through systemd
+`OnSuccess` after the full Restic unit succeeds; missing, future or
+older-than-36-hour timestamps fail. Configure
+`homelab.operations.monitoring.health.backupMaxAgeSeconds` for the host
+schedule. Failed backup, integration or pressure units fail job health. Storage
+health checks the required mounts and that the measured directory can be read.
+The free-space threshold applies only when pressure control is enabled; tune it
+for the host disk. Hosts with neither media storage nor pressure control have no
+storage check. This detects failed units and stale backups; it does not infer
+successful provider delivery from a running service. Set
+`monitoring.health.enable = false` to omit this endpoint.
+
+The same server answers `/summary` with four short strings for a dashboard card:
+
+```json
+{
+  "status": "All good",
+  "backup": "6 hours ago",
+  "storage": "1.2 TB free",
+  "attention": "Nothing"
+}
+```
+
+`attention` describes failing checks in plain words. Backup and storage read
+`Not configured` when they do not apply. The response contains no unit names,
+paths or host names, and always uses HTTP status 200 so that a card can show the
+problem. Each request runs the checks again, so poll it about once a minute.
 
 The optional HTTP applications also populate Homepage using their native ports.
 Their generic web checks accept a page, redirect or authentication challenge
@@ -430,6 +541,5 @@ If the host overrides the native one-minute pressure timer interval, adjust
 `monitoring.health.pressureMaxAgeSeconds` (default 180) to allow its interval
 and execution time.
 
-The operations example includes a logical export when Immich uses its native
-local PostgreSQL socket. Remote Immich and Paperless databases need an explicit
+Remote Immich and Paperless databases need an explicit
 matching export and their documented runtime authentication inputs.

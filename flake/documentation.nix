@@ -9,10 +9,7 @@
     let
       evaluated = inputs.nixpkgs.lib.nixosSystem {
         inherit system;
-        modules = [
-          self.nixosModules.default
-          { nixpkgs.overlays = [ inputs.nixpkgs-personal.overlays.default ]; }
-        ];
+        modules = [ self.nixosModules.default ];
       };
       documentation = pkgs.nixosOptionsDoc {
         options = { inherit (evaluated.options) homelab; };

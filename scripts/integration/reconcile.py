@@ -134,12 +134,15 @@ def main():
     args = parser.parse_args()
     try:
         raw = json.loads(args.configuration.read_text())
-        validate_url(raw["url"])
+        # Applications in the VPN namespace answer on a link-local address that
+        # never leaves this host.
+        local = {"allow_link_local_http": raw.get("allowLinkLocalHttp", False)}
+        validate_url(raw["url"], **local)
         config = resolve(raw)
         if config.get("mode") not in {"managed", "bootstrap"}:
             raise ConfigurationError("Unknown reconciliation mode")
         private_indexers = add_private_indexers(config)
-        client = Client(config["url"], {"X-Api-Key": config["apiKey"]})
+        client = Client(config["url"], {"X-Api-Key": config["apiKey"]}, **local)
         readiness = {
             "sonarr": "/api/v3/system/status",
             "radarr": "/api/v3/system/status",

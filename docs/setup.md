@@ -19,34 +19,50 @@ in its existing configuration repository. Add an input and import the module:
 }
 ```
 
-Retain your host's existing nix-seal input and module. Configure its public
-administrator catalog, target identity and encrypted sources in the host
-repository. No second agenix secret manager is needed. The adapter in
+Set up nix-seal in the host repository as its
+[quick start](https://nix-forge.github.io/nix-seal/docs/quick-start/)
+describes. No second secret manager is needed. The adapter in
 [examples/nix-seal.nix](../examples/nix-seal.nix) declares two user-supplied
-secrets and passes their `.path` values to the VPN and qBittorrent. Import it
-after configuring nix-seal. Provision the signed target artifacts using the
-pinned
-[nix-seal preparation workflow](https://github.com/nix-forge/nix-seal#readme)
-before activation. The homelab project neither creates nor asks to read them.
+secrets and passes their `.path` values to the VPN and qBittorrent. Import it,
+then run `nix-seal fill HOST` to enter the missing values before you deploy. The
+homelab project neither creates nor asks to read them.
 
 ## WireGuard profile
 
-Use [the media example](../examples/media-server.nix) as a host module. Replace
-its documentation addresses and peer key with the user's Mullvad profile. The
-profile's private key is the content of the nix-seal VPN secret, never a Nix
-string. Map `Address` to `interface.addressIPv4` and optional `addressIPv6`,
-without their prefix lengths. Map `DNS` to `interface.dns`, and the peer's
-`PublicKey` and literal `Endpoint` address/port to `peer.publicKey`,
+The shortest way is the file that your provider hands out. Store it as a
+secret and give its path:
+
+```nix
+homelab.vpn = {
+  enable = true;
+  configFile = config.nixSeal.secrets."homelab-vpn-config".path;
+};
+```
+
+The endpoint in it may be a host name, and commands such as `PostUp` never run.
+IPv6 entries are ignored unless the host sets
+`services.wyrmhole.namespaces.vpnapps.ipv6.mode = "tunnel"`. The file is
+read when the tunnel starts, so mistakes in it show up then. After replacing it,
+run `sudo systemctl restart wireguard-wg0`.
+
+Enter the values yourself instead if the public ones should be reviewed and
+checked when you build. Use [the media example](../examples/media-server.nix) as
+a host module. Replace its documentation addresses and peer key with the user's
+Mullvad profile. The profile's private key is the content of the nix-seal VPN
+secret, never a Nix string. Map `Address` to `interface.addressIPv4` and optional
+`addressIPv6`, without their prefix lengths. Map `DNS` to `interface.dns`, and
+the peer's `PublicKey` and literal `Endpoint` address/port to `peer.publicKey`,
 `peer.endpointHost` and `peer.endpointPort`.
 
 Import the nix-seal adapter instead of leaving the example's runtime key path.
-The actual path comes from `config.nixSeal.secrets.<name>.path`; do not guess
-nix-seal's administrator or target directory layout. If copying the two examples
+The actual path comes from `config.nixSeal.secrets.<name>.path`; do not
+hard-code the runtime directory. If copying the two examples
 into one host, remove `privateKeyFile` from the provider example so it has
 exactly one definition.
 
-Mullvad has no inbound forwarding, so leave `vpn.allowInbound` disabled. Confirm
-the namespace name and network policy in [VPN guidance](vpn.md).
+Mullvad has no inbound forwarding, so leave `vpn.allowInbound` disabled. Other
+providers forward a port; see [incoming connections](vpn.md#incoming-connections).
+Confirm the namespace name and network policy in [VPN guidance](vpn.md).
 
 ## Application credentials and configuration
 

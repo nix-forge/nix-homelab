@@ -7,20 +7,22 @@
 let
   cfg = config.homelab.optional.quality;
   # Only local key-installing jobs can establish the API credentials used by
-  # this policy. Remote jobs and the independent anime instance do not gate it.
+  # this policy. Remote jobs do not gate it.
   integrationUnits = lib.mapAttrsToList (name: _: "homelab-integrate-${name}.service") (
     lib.filterAttrs (
       _: service:
       service.installApiKey
-      && service.localService == null
       && (
-        (
+        (cfg.sonarrAnimeApiKeyFile != null && service.apiKeyFile == cfg.sonarrAnimeApiKeyFile)
+        || (
           service.kind == "sonarr"
+          && service.localService == null
           && cfg.sonarrApiKeyFile != null
           && service.apiKeyFile == cfg.sonarrApiKeyFile
         )
         || (
           service.kind == "radarr"
+          && service.localService == null
           && cfg.radarrApiKeyFile != null
           && service.apiKeyFile == cfg.radarrApiKeyFile
         )
@@ -30,7 +32,11 @@ let
   remux =
     app: resolution: if app == "radarr" then "Remux-${resolution}" else "Bluray-${resolution} Remux";
   qualities = app: resolution: [
-    { name = remux app resolution; }
+    # Listed in either case, so that an existing one is not replaced by less.
+    {
+      name = remux app resolution;
+      enabled = cfg.allowRemux;
+    }
     { name = "Bluray-${resolution}"; }
     {
       name = "WEB ${resolution}";
@@ -45,7 +51,7 @@ let
     reset_unmatched_scores.enabled = false;
     upgrade = {
       allowed = true;
-      until_quality = remux app "1080p";
+      until_quality = if cfg.allowRemux then remux app "1080p" else "Bluray-1080p";
       until_score = 10000;
     };
     min_format_score = 0;
@@ -56,7 +62,7 @@ let
     reset_unmatched_scores.enabled = false;
     upgrade = {
       allowed = true;
-      until_quality = remux app "2160p";
+      until_quality = if cfg.allowRemux then remux app "2160p" else "Bluray-2160p";
       # Keep accepting better formats after reaching the resolution cutoff.
       until_score = 10000;
     };
@@ -103,6 +109,58 @@ let
           score = -10000;
         }
       ];
+  groupFormats =
+    app:
+    map (format: {
+      trash_ids = [ format.id ];
+      assign_scores_to = map (name: {
+        inherit name;
+        inherit (format) score;
+      }) ([ (profile app).name ] ++ lib.optionals cfg.enable2160p [ (profile2160p app).name ]);
+    }) (import ./release-groups.nix).${app};
+  animeUnit = config.services.sonarr-anime;
+  # The profile of the guide brings its own scores for release groups.
+  anime = key: {
+    quality_definition.type = "anime";
+    base_url = (import ../../lib/http-url.nix lib) (import ../../lib/vpn-address.nix config
+      config.homelab.optional.apps.sonarr-anime
+    ) animeUnit.port;
+    api_key._secret = key;
+    delete_old_custom_formats = false;
+    custom_formats = animeRejects;
+    quality_profiles = [ animeProfile ];
+  };
+  animeRejects = [
+    {
+      trash_ids = [
+        "23297a736ca77c0fc8e70f8edd7ee56c" # Upscaled
+        "e6886871085226c3da1830830146846c" # Generated Dynamic HDR
+        "9b27ab6498ec0f31a3353992e19434ca" # DV without HDR fallback
+      ];
+      assign_scores_to = [
+        {
+          inherit (animeProfile) name;
+          score = -10000;
+        }
+      ];
+    }
+  ]
+  ++ lib.optional cfg.preferAnimeDualAudio {
+    trash_ids = [ "418f50b10f1907201b6cfdf881f467b7" ];
+    assign_scores_to = [
+      {
+        inherit (animeProfile) name;
+        score = 10;
+      }
+    ];
+  };
+  animeProfile = {
+    trash_id = "20e0fc959f1f1704bed501f23bdae76f";
+    name = "Homelab Anime";
+    # Keep unranked groups eligible, with known bad groups still excluded.
+    min_format_score = 0;
+    reset_unmatched_scores.enabled = true;
+  };
   quality = app: definition: key: {
     # Use the pinned guide's source-specific sizes, including remux limits.
     # Definitions affect all profiles in an Arr instance.
@@ -123,46 +181,14 @@ let
         [ (profile app).name ] ++ lib.optionals cfg.enable2160p [ (profile2160p app).name ]
       ) cfg.preferAnimeDualAudio cfg.preferSubtitleLabeledReleases
       ++ hdrFormats app
-      ++ lib.optionals (app == "sonarr" && cfg.enableAnimeProfile) [
-        {
-          trash_ids = [
-            "23297a736ca77c0fc8e70f8edd7ee56c" # Upscaled
-            "e6886871085226c3da1830830146846c" # Generated Dynamic HDR
-            "9b27ab6498ec0f31a3353992e19434ca" # DV without HDR fallback
-          ];
-          assign_scores_to = [
-            {
-              name = "Homelab Anime";
-              score = -10000;
-            }
-          ];
-        }
-      ]
-      ++ lib.optionals (app == "sonarr" && cfg.enableAnimeProfile && cfg.preferAnimeDualAudio) [
-        {
-          trash_ids = [ "418f50b10f1907201b6cfdf881f467b7" ];
-          assign_scores_to = [
-            {
-              name = "Homelab Anime";
-              score = 10;
-            }
-          ];
-        }
-      ];
+      ++ lib.optionals cfg.preferTrustedGroups (groupFormats app)
+      ++ lib.optionals (app == "sonarr" && cfg.enableAnimeProfile) animeRejects;
     delete_old_custom_formats = false;
     quality_profiles = [
       (profile app)
     ]
     ++ lib.optionals cfg.enable2160p [ (profile2160p app) ]
-    ++ lib.optionals (app == "sonarr" && cfg.enableAnimeProfile) [
-      {
-        trash_id = "20e0fc959f1f1704bed501f23bdae76f";
-        name = "Homelab Anime";
-        # Keep unranked groups eligible, with known bad groups still excluded.
-        min_format_score = 0;
-        reset_unmatched_scores.enabled = true;
-      }
-    ];
+    ++ lib.optional (app == "sonarr" && cfg.enableAnimeProfile) animeProfile;
   };
   guideSettings = pkgs.writeText "recyclarr-settings.yml" (
     builtins.toJSON { resource_providers = import ./resources.nix { inherit pkgs; }; }
@@ -192,6 +218,21 @@ in
       default = false;
       description = "Prefer Sonarr 1080p releases explicitly labeled with subtitles.";
     };
+    allowRemux = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Also accept, and prefer, untouched disc copies. A film then takes 20 to 80 GB instead of 5 to 20 GB. Existing ones are kept in either case. The separate anime profile always accepts them, as the guide does.";
+    };
+    preferTrustedGroups = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Rank releases by the reputation of their release group, as TRaSH Guides does. Existing files are replaced when a better one appears.";
+    };
+    sonarrAnimeApiKeyFile = lib.mkOption {
+      type = runtimePath;
+      default = null;
+      description = "Runtime API key of the separate anime instance of Sonarr. Null leaves it unmanaged.";
+    };
     enableAnimeProfile = lib.mkEnableOption "the pinned guide's anime source/group profile with a 1080p ceiling";
     enable2160p = lib.mkEnableOption "a 2160p WEB, Blu-ray and remux profile with 1080p fallback and HDR10-compatible releases";
   };
@@ -207,7 +248,8 @@ in
         message = "Recyclarr Radarr policy requires services.radarr.enable.";
       }
       {
-        assertion = cfg.sonarrApiKeyFile != null || cfg.radarrApiKeyFile != null;
+        assertion =
+          cfg.sonarrApiKeyFile != null || cfg.radarrApiKeyFile != null || cfg.sonarrAnimeApiKeyFile != null;
         message = "Recyclarr quality policy requires at least one user-provided API key file.";
       }
       {
@@ -233,21 +275,27 @@ in
         [
           cfg.sonarrApiKeyFile
           cfg.radarrApiKeyFile
+          cfg.sonarrAnimeApiKeyFile
         ];
     services.recyclarr = {
       enable = true;
       schedule = lib.mkDefault "Sun *-*-* 04:10:00";
-      configuration =
-        lib.optionalAttrs (cfg.sonarrApiKeyFile != null) {
-          sonarr.homelab-sonarr = quality "sonarr" "series" cfg.sonarrApiKeyFile;
-        }
-        // lib.optionalAttrs (cfg.radarrApiKeyFile != null) {
-          radarr.homelab-radarr = quality "radarr" "movie" cfg.radarrApiKeyFile;
-        };
+      configuration = {
+        sonarr =
+          lib.optionalAttrs (cfg.sonarrApiKeyFile != null) {
+            homelab-sonarr = quality "sonarr" "series" cfg.sonarrApiKeyFile;
+          }
+          // lib.optionalAttrs (cfg.sonarrAnimeApiKeyFile != null) {
+            homelab-sonarr-anime = anime cfg.sonarrAnimeApiKeyFile;
+          };
+      }
+      // lib.optionalAttrs (cfg.radarrApiKeyFile != null) {
+        radarr.homelab-radarr = quality "radarr" "movie" cfg.radarrApiKeyFile;
+      };
     };
     systemd.services.recyclarr = {
       after = integrationUnits;
-      requires = integrationUnits;
+      wants = integrationUnits;
       preStart = lib.mkAfter (
         (import ../../../lib/render-text.nix) ./scripts/recyclarr-install-settings.sh {
           pkgs_coreutils = pkgs.coreutils;
@@ -256,6 +304,9 @@ in
       );
       serviceConfig = {
         StateDirectoryMode = "0700";
+        # The next scheduled run can be a week away.
+        Restart = "on-failure";
+        RestartSec = "10min";
         UMask = "0077";
         CPUWeight = 25;
         IOWeight = 25;

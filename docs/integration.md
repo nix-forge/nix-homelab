@@ -15,6 +15,61 @@ A failed job leaves its failure visible; a later run retries from the current
 API state. Writes are not automatically retried after an ambiguous network
 failure.
 
+## Let the applications find each other
+
+```nix
+homelab.integrations.automatic.enable = true;
+```
+
+This fills in the declarations described on the rest of this page for every
+enabled Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, qBittorrent, SABnzbd,
+Jellyfin, Seerr, Navidrome and Audiobookshelf. Each of `homelab.people` gets an
+ordinary account in the players. Everything it writes is a default. Override one field, and the rest
+stays:
+
+```nix
+homelab.integrations = {
+  automatic = {
+    enable = true;
+    subtitleLanguages = [ "en" "es" ];
+  };
+  servarr.radarr.rootFolders.main.path = "/srv/media/library/films";
+  seerr.quotas.movie = { limit = 5; days = 7; };
+};
+```
+
+Internal API keys and administrator passwords are created once in
+`/var/lib/homelab-credentials`, which only root can read. They are stored
+unencrypted, like the application databases that also contain them. To manage a
+key elsewhere, set its option to your own runtime path; nothing is generated for
+it. If your secret manager places files with a systemd unit, name that unit in
+`homelab.credentials.secretUnits`.
+
+To change a password, replace the content of its file and then:
+
+| Application | Next step |
+| --- | --- |
+| Sonarr, Radarr, Lidarr, Prowlarr, Bazarr | `systemctl restart homelab-web-auth-<name>` |
+| qBittorrent | Restart `qbittorrent`, then at once `homelab-integrate-<name>` for each library manager. If they kept trying the old password, qBittorrent blocks them for an hour; restarting it again lifts that |
+| SABnzbd, Vaultwarden | Restart `sabnzbd` or `vaultwarden` |
+| Navidrome, Audiobookshelf | Change it in the application first, then restart `homelab-integrate-<name>` |
+| A person in `homelab.people` | Restart `homelab-integrate-<name>` for each player, and `authelia-homelab` with the sign-on page |
+| Jellyfin administrator | Change it in Jellyfin first, because the job signs in with the file. Then restart `homelab-integrate-jellyfin` |
+
+Prowlarr indexers, Usenet and subtitle providers and NZBGet still need your
+input. Plex is not connected either.
+
+**On an existing installation** the jobs apply these accounts to applications
+that are already set up. A person whose name matches an existing account takes
+that account over, and its password changes to the one in their file. Before enabling it, point `passwordFile` and the key
+options at the credentials in use, or be ready to sign in with the new ones.
+Folders already in a Jellyfin library named Movies, Shows, Music or Anime stay;
+`integrations.jellyfin.libraries.<name>.keepExtraPaths = false` removes them.
+Behind private HTTPS, Jellyfin's lists of known proxies and local networks are
+replaced; add your own entries under `integrations.jellyfin.network`. Leave an
+application out entirely with `integrations.automatic.exclude`.
+Jellyfin may need one restart before it trusts the local proxy.
+
 ## Ownership and safe updates
 
 Every job chooses a mode:
@@ -45,8 +100,10 @@ bootstrap is required before a full preview is possible.
 Use `apiKeyFile` for an API key and `{ _secret = "/run/..."; }` for secret
 values inside settings or resource fields. The module transforms these into
 systemd `LoadCredential` references. Never use `builtins.readFile` on a secret
-or put a password directly in a Nix value. API keys, passwords and token fields
-reject literal nonempty values during evaluation.
+or put a password directly in a Nix value. Fields whose names look like API
+keys, passwords, tokens, cookies, passkeys, RSS keys or webhook addresses reject
+literal nonempty text during evaluation, also when written as
+`{ name = "apiKey"; value = "..."; }`. Booleans, numbers and null are accepted.
 
 For local Sonarr, Radarr, Lidarr and Prowlarr, `installApiKey = true` installs
 the same key into a private runtime environment file for the native service.
@@ -56,7 +113,9 @@ Supply a 32-character alphanumeric API key. Remote services should leave this
 option disabled. Keep native browser authentication enabled.
 
 In nix-conf, order key installation and integration after the consuming nix-seal
-activation unit. Configure the secret's restart units to include its
+activation unit. Key installation ignores `homelab-integrate-*` and
+`homelab-configure-*` entries in `after`, because those jobs can need the
+application which waits for its key. Configure the secret's restart units to include its
 `homelab-key-NAME.service`, the application and
 `homelab-integrate-NAME.service`. The runtime key installation unit must rerun
 before the application restart after a rotation. A timer refreshes API client
@@ -67,7 +126,9 @@ connections also need the corresponding username and plaintext password as
 separate runtime credentials. Bazarr also supports `installApiKey`, merging its
 key into private YAML before startup while preserving other settings. Restart
 Bazarr after replacing its key. It does not use the Servarr environment
-mechanism. Provider registrations, subtitle accounts and Plex account claims
+mechanism. Bazarr listens on `127.0.0.1` unless the host sets
+`services.bazarr.settings.general.ip`; that declared address overrides one saved
+in the UI. Provider registrations, subtitle accounts and Plex account claims
 remain user-supplied deployment inputs.
 
 ### Website login reconciliation
@@ -76,8 +137,11 @@ remain user-supplied deployment inputs.
 website login through the application's native API. Supply `url`,
 `usernameFile`, `passwordFile`, and `apiKeyFile` as runtime inputs. The job reads
 them through systemd credentials, preserves unrelated host settings, verifies
-the new login, and stores only a private fingerprint. A restored database is
-rechecked even when that fingerprint is unchanged. It accepts only local HTTP
+the new login, and stores only a private salted fingerprint. A restored database
+is rechecked even when that fingerprint is unchanged. The job retries while the
+application is unavailable. It stops after a rejected request or an unusable
+setting, and its journal names the step and HTTP status; correct the cause, then
+restart the job. It accepts only local HTTP
 API addresses and rejects redirects; `allowedCIDRs` limits the systemd unit's
 network access. Set `after` and `requires` for the host's secret activation. For
 a separately named instance, set both its application `kind` and `serviceUnit`
@@ -113,7 +177,8 @@ It supplies the pinned Prowlarr category defaults, creates application links,
 and supports typed HTTP, SOCKS5, and FlareSolverr indexer proxies. Indexer
 providers remain opt-in because their fields and accounts vary by provider.
 Put provider credentials in `secretFields`; literal fields whose names look like
-passwords, tokens, cookies, passkeys, or API keys fail evaluation. A dry run can
+passwords, tokens, cookies, passkeys, webhook addresses, or API keys fail
+evaluation. A dry run can
 plan a proxy whose tag is created earlier in the same declaration without
 inventing a server-side ID.
 
@@ -132,16 +197,36 @@ before any API write. Provider fields, including credentials when needed, stay
 inside the protected document. The reconciler still validates them against
 Prowlarr's running schema. Keep the real JSON out of Nix strings and the store.
 
-For selective VPN egress, enable `homelab.indexerProxy` with a runtime
-`passwordFile`. The integrated example automatically exposes it to Prowlarr as
-an authenticated SOCKS5 proxy tagged `vpn`. Apply that tag only to indexers that
-need it. DNS resolution, authentication, LAN refusal, tunnel loss, and recovery
-are covered by the VPN namespace VM test.
+Prowlarr runs inside the VPN by default, so its sources need no proxy. To use
+the VPN for selected sources only, enable `homelab.indexerProxy` with a runtime
+`passwordFile` as described in [VPN privacy](vpn.md). It is exposed to Prowlarr
+as an authenticated SOCKS5 proxy tagged `vpn`. Set `usernameFile` with a MicroSocks package that supports credential
+files; otherwise evaluation warns that local users can read the proxy password
+in the process arguments.
 
 Each Arr resource has an `endpoint`, a stable `match` and `values`. Match by
 `name`, `path` or `label`. Supported collection endpoints include root folders,
 download clients, indexers, Prowlarr applications, quality profiles, tags,
-notifications, delay profiles and remote path mappings.
+notifications, delay profiles, remote path mappings, import lists and release
+profiles. Tag labels match without case distinctions, because the applications
+store them in lower case.
+
+`importlist` works with Sonarr, Radarr and Lidarr, and needs an `implementation`
+like other providers. `releaseprofile` works with Sonarr and Radarr and matches
+by `name`; Lidarr release profiles have no name, so they are rejected:
+
+```nix
+{
+  endpoint = "releaseprofile";
+  match.name = "Reject samples";
+  values.ignored = [ "sample" ];
+}
+```
+
+The applications return stored secrets only as a mask. The job keeps a salted
+fingerprint of each masked value it wrote in its private state directory, so an
+unchanged secret is not sent again and a rotated one is. A secret written before
+its fingerprint existed is sent once more.
 
 Supported `settings` keys are checked against an adapter-specific contract
 during Nix evaluation. This catches misspelled sections and wrong structural
@@ -213,7 +298,9 @@ preserved after initial setup; `managed` mode updates only declared fields.
 User defaults allow playback
 and remuxing but deny administration, deletion, downloads, remote access,
 transcoding, and blanket library access. Any broader grant is visible in the
-host configuration. Native `services.jellyfin` options still own packages,
+host configuration. Playback preferences apply to the declared administrator and
+users in managed mode, and only to accounts the job creates in bootstrap mode;
+other accounts keep their own choices. Native `services.jellyfin` options still own packages,
 devices, hardware acceleration, and process configuration. Version-specific
 library, policy, and encoding fields have narrowly named escape hatches.
 
@@ -304,7 +391,7 @@ listener account for configuration.
 [Audiobookshelf API](https://api.audiobookshelf.org/), and
 [Audiobookshelf API keys](https://audiobookshelf.org/docs/documentation/server-management/api-keys/).
 
-The Navidrome defaults bound concurrent transcodes to two overall and one per
+The Navidrome defaults bound concurrent transcodes to six overall and three per
 user, cancel abandoned transcodes, limit the transcoding cache and delay scans
 until file activity settles. Symlink traversal and public sharing are disabled.
 Override native settings deliberately if the existing library requires symlinks.
@@ -315,8 +402,15 @@ database, accepts only approved front art with sufficient resolution, preserves
 user-provided covers, and keeps retryable receipts in a private state directory.
 `libraryDir` and `databaseFile` can be set for another storage layout. The job
 waits for Navidrome and the shared storage service when enabled, checks the
-library mount, and refreshes changed albums through Navidrome. Enable it only
+library mount, and refreshes each changed cover through Navidrome once. An album
+without a suitable cover, or without a unique MusicBrainz match, is retried after
+a week and does not fail the job. Enable it only
 when the Navidrome service user can write cover files in the library.
+
+`homelab.music.lyrics.enable` adds missing LRC files. A track the provider
+rejects is retried after a week. When the provider is unavailable the run stops
+and fails, and the next run starts with the following track. Five rejections in a
+row also fail the run, because they indicate a provider change.
 
 [Jellyfin's encoding settings](https://github.com/jellyfin/jellyfin/blob/master/MediaBrowser.Model/Configuration/EncodingOptions.cs)
 can be managed through `settings.encoding`; unknown fields fail. The integrated
@@ -336,8 +430,10 @@ Bazarr's `settings.languageProfiles` maps names to language profile fields. The
 adapter retains undeclared profiles because Bazarr's API replaces the entire
 collection. Avoid editing language profiles in the UI during a reconciliation
 run; that upstream endpoint has no conditional-update mechanism. Provider
-selection and credentials remain explicit user inputs under native Bazarr
-settings sections. Choose providers before scheduling searches.
+selection and credentials remain explicit user inputs. Put provider fields in
+`settings.providers.<name>`, which maps to the native Bazarr section of the same
+name, and select providers in `settings.general.enabled_providers`. Choose
+providers before scheduling searches.
 
 The audio example requires a stable `ND_PASSWORDENCRYPTIONKEY` in the Navidrome
 runtime environment file. Preserve that key with the host's encrypted secret
@@ -353,7 +449,7 @@ added media. Existing per-title assignments are preserved. Enabled languages are
 added to the current selection. The integrated example runs one subtitle job at
 a time, searches daily, and checks upgrades weekly without upgrading manually
 downloaded subtitles. Provider selection and runtime account credentials remain
-explicit operator inputs under the provider's native settings section. These
+explicit operator inputs. These
 controls do not guarantee subtitle availability.
 [Bazarr configuration](https://github.com/morpheus65535/bazarr/blob/master/bazarr/app/config.py),
 [settings API](https://github.com/morpheus65535/bazarr/blob/master/bazarr/api/system/settings.py).

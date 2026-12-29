@@ -4,12 +4,19 @@ import json
 import os
 from pathlib import Path
 
-from common import ConfigurationError, contains, password_fingerprint
+from common import (
+    ConfigurationError,
+    contains,
+    password_fingerprint,
+    record_claimed,
+)
 
 
 def reconcile_audiobookshelf(client, config, dry_run):
     settings = config["settings"]
     status = client.request("GET", "/status")
+    if not dry_run:
+        record_claimed(bool(status["isInit"]))
     if not status["isInit"]:
         if dry_run:
             return {"bootstrapRequired": True}
@@ -19,6 +26,7 @@ def reconcile_audiobookshelf(client, config, dry_run):
                 "Initial audiobook administrator requires a password"
             )
         client.request("POST", "/init", {"newRoot": login}, json_response=False)
+        record_claimed(True)
     if config.get("apiKey"):
         token = config["apiKey"]
     else:
@@ -35,6 +43,12 @@ def reconcile_audiobookshelf(client, config, dry_run):
         if current and config["mode"] == "bootstrap":
             continue
         declared = {**spec, "name": name}
+        # Dropping a folder also drops its items and everyone's progress in them.
+        if declared.pop("keepExtraFolders", False) and current:
+            known = {item["fullPath"] for item in current["folders"]}
+            declared["folders"] = current["folders"] + [
+                item for item in declared["folders"] if item["fullPath"] not in known
+            ]
         if not current or not contains(current, declared):
             changed += 1
             if not dry_run:

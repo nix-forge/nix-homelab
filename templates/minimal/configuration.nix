@@ -6,13 +6,11 @@
 
   homelab = {
     profiles.media.enable = true;
-    storage = {
-      rootDir = "/srv/media";
-      requiredMounts = [ "/srv/media" ];
-    };
+    # On a real host, also list the media disk in storage.requiredMounts.
+    storage.rootDir = "/srv/media";
     apps.qbittorrent.vpn.enable = false;
   };
 
-  # Add runtime credentials, a real media mount, VPN policy, integrations,
-  # operations and the readiness gate before using this with production data.
+  # Add a real media mount, VPN policy, private HTTPS, backups and the readiness
+  # gate before using this with production data. See docs/quick-start.md.
 }

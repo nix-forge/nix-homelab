@@ -40,7 +40,7 @@ ignore = [
   "missing-type-function-argument",
   "missing-type-args",
   "missing-type-kwargs",
-  "missing-return-type-undocumented-public-function",
+  "missing-return-type-public-function",
   "missing-return-type-private-function",
   "missing-return-type-special-method",
   # Nix modules and command-line help are the public interface. Internal
@@ -104,6 +104,16 @@ strict = true
   "suspicious-url-open-usage",
   "print",
 ]
+"scripts/operations/restore.py" = [
+  # The operator command prints which directories change. It runs fixed system
+  # tools with separate arguments, and undoes every step as one unit on failure.
+  "print",
+  "suspicious-subprocess-import",
+  "subprocess-without-shell-equals-true",
+  "start-process-with-partial-path",
+  "too-many-statements-in-try-clause",
+  "complex-structure",
+]
 "scripts/operations/verify_maintainerr_restore.py" = [
   # The operator command prints only verified database counts and a success marker.
   "print",
@@ -151,6 +161,11 @@ strict = true
 ]
 "scripts/integration/api_key.py" = ["too-many-statements-in-try-clause"]
 "scripts/integration/bazarr_key.py" = ["too-many-statements-in-try-clause"]
+"scripts/integration/generate_credentials.py" = [
+  # OpenSSL from the Nix store hashes passwords, given on its standard input.
+  "suspicious-subprocess-import",
+  "subprocess-without-shell-equals-true",
+]
 "scripts/integration/autobrr.py" = [
   # This adapter mirrors the upstream API's branchy schema in one place.
   "complex-structure",
@@ -237,13 +252,20 @@ strict = true
   "too-many-statements-in-try-clause",
 ]
 "scripts/operations/restore_postgres.py" = [
-  # Operator CLI invokes fixed PostgreSQL utilities without a shell.
+  # Operator CLI invokes fixed PostgreSQL utilities without a shell. Database
+  # names come from Nix options restricted to letters, digits, _ and -.
+  "hardcoded-sql-expression",
   "magic-value-comparison",
   "print",
   "raise-within-try",
   "start-process-with-partial-path",
   "subprocess-without-shell-equals-true",
   "suspicious-subprocess-import",
+]
+"scripts/vpn/status.py" = [
+  # The wg, ip and systemctl commands run with separate arguments and no shell.
+  "suspicious-subprocess-import",
+  "subprocess-without-shell-equals-true",
 ]
 
 [tool.ruff.format]

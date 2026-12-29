@@ -29,10 +29,24 @@ drive that is normally online for media is not an offline backup copy.
 
 Keep SQLite databases and service state on the system SSD. Schedule library
 scans, subtitle jobs, Usenet repair and backups away from interactive use.
-`homelab.profiles.desktop.enable` gives downloads and library managers lower CPU
-and I/O priority. Benchmark before selecting worker counts, cache sizes or GPU
-transcoding. Enable the actual GPU through native Jellyfin and host driver
-options after testing codec support and power use.
+
+`homelab.profiles.desktop.enable` sorts services into two systemd slices on a
+host that is also a desktop. Downloads, library managers, archive extraction and
+the operations backup job run in `homelab-background.slice` inside
+`homelab.slice`, whose CPU and I/O weight defaults to 25, a quarter of the
+default. Players, readers, household applications, the sign-on services, the web
+server, PostgreSQL and Redis run in `homelab_interactive.slice`. This module leaves
+that slice at the default weight: set
+`systemd.slices.homelab_interactive.sliceConfig` on the host, together with the
+weight of `user.slice`, to rank it against the desktop session. Add units of
+your own with `homelab.profiles.desktop.interactiveUnits` and `backgroundUnits`.
+Weights take effect only while the CPU or the disk is contended, and I/O weights
+only on a disk that uses the BFQ scheduler or the kernel's I/O cost controller.
+The profile caps nothing.
+
+Benchmark before selecting worker counts, cache sizes or GPU transcoding. Enable
+the actual GPU through native Jellyfin and host driver options after testing
+codec support and power use.
 
 ## Recovery procedure
 

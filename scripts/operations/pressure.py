@@ -55,7 +55,13 @@ class API:
 class Qbit(API):
     def __init__(self, url, secret):
         super().__init__(url)
-        credentials = json.loads(Path(secret).read_text(encoding="utf-8"))
+        text = Path(secret).read_text(encoding="utf-8").strip()
+        if not text.startswith("{"):
+            # An API key of qBittorrent 5.2 needs no session.
+            self.client.addheaders = [("Authorization", f"Bearer {text}")]
+            self.verify()
+            return
+        credentials = json.loads(text)
         # A started service can still be preparing its WebUI. Retry only a
         # refused initial connection, never rejected credentials or mutations.
         for attempt in range(STARTUP_ATTEMPTS):
@@ -71,6 +77,9 @@ class Qbit(API):
                 sleep(1)
         if login.strip() not in {b"Ok.", b""}:
             raise RuntimeError("login failed")
+        self.verify()
+
+    def verify(self):
         # Newer qBittorrent returns an empty 204; older releases return "Ok.".
         # Neither body alone establishes that the cookie grants API access.
         if not isinstance(json.loads(self.request("/api/v2/torrents/info")), list):
@@ -89,6 +98,7 @@ class Qbit(API):
                     "stalledDL",
                     "queuedDL",
                     "metaDL",
+                    "forcedMetaDL",
                     "forcedDL",
                     "allocating",
                 }
@@ -166,11 +176,31 @@ def reconcile(config, journal, credentials):
     temporary.replace(journal)
     if failures:
         raise RuntimeError("one or more downloader APIs unavailable")
+    return pressure
+
+
+def publish(marker, pressure):
+    # Health monitoring reads this word alone. Queue identifiers stay in the
+    # private journal.
+    marker = Path(marker)
+    temporary = marker.with_name(f".{marker.name}.tmp")
+    # A run killed before the rename leaves this file behind. Removing it needs
+    # only the directory, so a leftover of another user cannot block this run.
+    temporary.unlink(missing_ok=True)
+    # Other units can write to this directory, so never open a file that one of
+    # them put here first.
+    descriptor = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644
+    )
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write("paused\n" if pressure else "ready\n")
+        os.fchmod(handle.fileno(), 0o644)
+    temporary.replace(marker)
 
 
 def main():
     try:
-        reconcile(
+        pressure = reconcile(
             json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")),
             sys.argv[2],
             os.environ["CREDENTIALS_DIRECTORY"],
@@ -181,6 +211,13 @@ def main():
             file=sys.stderr,
         )
         return 1
+    marker = os.environ.get("HOMELAB_PRESSURE_MARKER")
+    if marker:
+        try:
+            publish(marker, pressure)
+        except OSError:
+            print("Could not publish pressure health", file=sys.stderr)
+            return 1
     return 0
 
 

@@ -48,6 +48,8 @@ def install(state: Path, definitions: dict[str, str], store: Path) -> None:
         for name in definitions
     ):
         raise ValueError("Invalid definition filename")
+    # systemd hands an existing state directory to the service when it starts.
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
     with ExitStack() as cleanup:
         directory = os.open(state, DIRECTORY_FLAGS)
         cleanup.callback(os.close, directory)

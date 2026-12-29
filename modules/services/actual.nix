@@ -52,6 +52,23 @@ in
       # download slice or impose an arbitrary memory cap on large imports.
     };
 
+    homelab.catalog.actual = {
+      enable = lib.mkDefault true;
+      title = lib.mkDefault "Actual Budget";
+      description = lib.mkDefault "Household budget";
+      group = lib.mkDefault "Household";
+      icon = lib.mkDefault "actual-budget";
+      web = {
+        upstream = lib.mkDefault "http://127.0.0.1:${toString cfg.settings.port}";
+        maxBodySize = lib.mkDefault "100m";
+        # The first visitor chooses the server password.
+        authentication = lib.mkDefault (if cfg.settings.loginMethod == "openid" then "app" else "setup");
+        gate = lib.mkDefault "unsuitable";
+        gateReason = lib.mkDefault "Its offline app and sync clients cannot follow the redirect. Use services.actual.settings.loginMethod = \"openid\" instead.";
+      };
+    };
+    homelab.profiles.desktop.interactiveUnits = [ "actual" ];
+
     homelab.operations = lib.mkIf config.homelab.operations.enable {
       state.actual = {
         paths = [ cfg.settings.dataDir ];

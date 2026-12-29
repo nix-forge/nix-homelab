@@ -56,7 +56,9 @@ in
       after = [ "network.target" ];
       environment = {
         SONARR__APP__INSTANCENAME = "Sonarr Anime";
-        SONARR__SERVER__BINDADDRESS = "127.0.0.1";
+        SONARR__SERVER__BINDADDRESS =
+          import ../lib/vpn-address.nix config
+            config.homelab.optional.apps.sonarr-anime;
         SONARR__SERVER__PORT = toString cfg.port;
         SONARR__UPDATE__MECHANISM = "external";
         SONARR__UPDATE__AUTOMATICALLY = "false";

@@ -7,10 +7,11 @@ let
         ""
         "*"
         "0.0.0.0"
+        "localhost"
       ]
     then
       "127.0.0.1"
-    else if host == "::" then
+    else if host == "::" || host == "[::]" then
       "::1"
     else
       host;

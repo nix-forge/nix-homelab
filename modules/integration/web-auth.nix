@@ -6,13 +6,9 @@
 }:
 let
   cfg = config.homelab.integration.webAuth;
-  helper = pkgs.writers.writePython3Bin "homelab-web-auth" {
-    flakeIgnore = [
-      "E501"
-      "W503"
-    ];
-  } (builtins.readFile ../../scripts/integration/web_auth.py);
   runtimePath = import ../lib/runtime-path.nix lib;
+  covered =
+    name: lib.any (account: account.serviceUnit == "${name}.service") (builtins.attrValues cfg);
   credentials = account: [
     account.usernameFile
     account.passwordFile
@@ -44,7 +40,7 @@ in
             };
             url = lib.mkOption {
               type = lib.types.str;
-              description = "Loopback or link-local HTTP API base URL; the helper rejects redirects and credential-bearing URLs.";
+              description = "Loopback or link-local HTTP API base URL; the helper rejects redirects and credential-bearing URLs. Include the URL base of an application that has one.";
             };
             apiVersion = lib.mkOption {
               type = lib.types.enum [
@@ -130,61 +126,87 @@ in
       message = "Website login job ${name} needs a safe name, runtime credential paths outside the store, and an allowed local address.";
     }) cfg;
 
-    systemd.services = lib.mapAttrs' (
-      name: account:
-      lib.nameValuePair "homelab-web-auth-${name}" {
-        description = "Apply ${name} website login through its native API";
-        wantedBy = [ "multi-user.target" ];
-        after = [ account.serviceUnit ] ++ account.after;
-        requires = [ account.serviceUnit ] ++ account.requires;
-        environment = {
-          HTTP_TIMEOUT_SECONDS = toString account.requestTimeoutSeconds;
-          HTTP_READ_RETRY_BUDGET_SECONDS = toString account.readRetryBudgetSeconds;
-          HTTP_READ_ATTEMPTS = toString account.readAttempts;
+    # Ask for a login from the first start. Without this an application is open
+    # to anyone until its login job has run.
+    services = lib.genAttrs [ "sonarr" "radarr" "lidarr" "prowlarr" ] (name: {
+      settings = lib.mkIf (covered name) {
+        auth = {
+          method = lib.mkDefault "Forms";
+          # Behind a proxy on this host, exempting local addresses would
+          # exempt every client on the network.
+          required = lib.mkDefault "Enabled";
         };
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${lib.getExe helper} ${
-            lib.escapeShellArgs [
-              name
-              account.kind
-              account.url
-              account.apiVersion
-            ]
-          }";
-          LoadCredential = [
-            "username:${account.usernameFile}"
-            "password:${account.passwordFile}"
-            "api-key:${account.apiKeyFile}"
-          ];
-          StateDirectory = "homelab-web-auth";
-          StateDirectoryMode = "0700";
-          UMask = "0077";
-          Restart = "on-failure";
-          RestartSec = "30s";
-          TimeoutStartSec = toString (
-            lib.max 480 (3 * account.readRetryBudgetSeconds + 5 * account.requestTimeoutSeconds + 30)
-          );
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = "";
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictSUIDSGID = true;
-          RestrictAddressFamilies = [
-            "AF_INET"
-            "AF_INET6"
-          ];
-          IPAddressDeny = [ "any" ];
-          IPAddressAllow = account.allowedCIDRs;
-          MemoryMax = "96M";
-          TasksMax = 16;
+      };
+    });
+
+    systemd.services = lib.mkMerge [
+      (lib.mkIf (covered "sonarr-anime") {
+        sonarr-anime.environment = {
+          SONARR__AUTH__METHOD = lib.mkDefault "Forms";
+          SONARR__AUTH__REQUIRED = lib.mkDefault "Enabled";
         };
-      }
-    ) cfg;
+      })
+      (lib.mapAttrs' (
+        name: account:
+        lib.nameValuePair "homelab-web-auth-${name}" {
+          description = "Apply ${name} website login through its native API";
+          wantedBy = [ "homelab-deferred.target" ];
+          after = [ account.serviceUnit ] ++ account.after;
+          requires = [ account.serviceUnit ] ++ account.requires;
+          environment = {
+            HTTP_TIMEOUT_SECONDS = toString account.requestTimeoutSeconds;
+            HTTP_READ_RETRY_BUDGET_SECONDS = toString account.readRetryBudgetSeconds;
+            HTTP_READ_ATTEMPTS = toString account.readAttempts;
+          };
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${pkgs.python3}/bin/python3 ${../../scripts/integration}/web_auth.py ${
+              lib.escapeShellArgs [
+                name
+                account.kind
+                account.url
+                account.apiVersion
+              ]
+            }";
+            LoadCredential = [
+              "username:${account.usernameFile}"
+              "password:${account.passwordFile}"
+              "api-key:${account.apiKeyFile}"
+            ];
+            # All login jobs share one account, because they share one directory.
+            DynamicUser = true;
+            User = "homelab-web-auth";
+            StateDirectory = "homelab-web-auth";
+            StateDirectoryMode = "0700";
+            UMask = "0077";
+            Restart = "on-failure";
+            RestartSec = "30s";
+            # Repeating a rejected request cannot repair settings or credentials.
+            RestartPreventExitStatus = 65;
+            TimeoutStartSec = toString (
+              lib.max 480 (3 * account.readRetryBudgetSeconds + 5 * account.requestTimeoutSeconds + 30)
+            );
+            NoNewPrivileges = true;
+            CapabilityBoundingSet = "";
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            RestrictSUIDSGID = true;
+            RestrictAddressFamilies = [
+              "AF_INET"
+              "AF_INET6"
+            ];
+            IPAddressDeny = [ "any" ];
+            IPAddressAllow = account.allowedCIDRs;
+            MemoryMax = "96M";
+            TasksMax = 16;
+          };
+        }
+      ) cfg)
+    ];
   };
 }

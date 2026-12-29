@@ -5,6 +5,7 @@
   ...
 }:
 let
+  site = config.homelab.catalog.karakeep.web;
   cfg = config.homelab.optional.karakeep;
   browser = config.services.karakeep.browser;
   enabled = config.homelab.optional.apps.karakeep.enable;
@@ -13,11 +14,17 @@ let
   meiliMasterKeyFile = "${stateDir}/meili-master-key";
   nextAuthSecretFile = "${stateDir}/nextauth-secret";
   settingsFile = "${stateDir}/settings.env";
+  defaultEnvironment = {
+    # Readers no longer wait for the workers that write.
+    DB_WAL_MODE = "true";
+    RATE_LIMITING_ENABLED = "true";
+  };
   managedEnvironment = {
     DISABLE_NEW_RELEASE_CHECK = "true";
     HOST = "127.0.0.1";
     HOSTNAME = "127.0.0.1";
-    NEXTAUTH_URL = "http://127.0.0.1:${toString cfg.port}";
+    NEXTAUTH_URL =
+      if site.publicUrl == null then "http://127.0.0.1:${toString cfg.port}" else site.publicUrl;
     NEXT_TELEMETRY_DISABLED = "1";
     PORT = toString cfg.port;
   };
@@ -164,7 +171,7 @@ in
 
     services.karakeep = {
       inherit (cfg) package environmentFile;
-      extraEnvironment = managedEnvironment // cfg.extraEnvironment;
+      extraEnvironment = defaultEnvironment // managedEnvironment // cfg.extraEnvironment;
       browser = {
         enable = true;
         port = cfg.browserPort;
@@ -209,6 +216,8 @@ in
       };
       karakeep-web.serviceConfig = commonHardening // {
         ExecStart = lib.mkForce webLauncher;
+        Restart = lib.mkDefault "on-failure";
+        RestartSec = lib.mkDefault "5s";
         RestrictNamespaces = true;
         CPUQuota = "200%";
         MemoryMax = "2G";
@@ -225,6 +234,8 @@ in
         ];
         serviceConfig = commonHardening // {
           ExecStart = lib.mkForce workersLauncher;
+          Restart = lib.mkDefault "on-failure";
+          RestartSec = lib.mkDefault "5s";
           RestrictNamespaces = true;
           CPUQuota = "400%";
           MemoryMax = "4G";

@@ -2,6 +2,8 @@ let
   render = import ../render-text.nix;
   execArgs = import ../systemd-args.nix;
   template = ./fixtures/template.txt;
+  gate = import ../nginx-sso-gate.nix { authority = "http://127.0.0.1:9091"; };
+  bypassed = gate.bypass "/api" { extraConfig = "proxy_buffering off;\n"; };
 in
 {
   rendering = {
@@ -82,6 +84,25 @@ in
         "c\\d"
       ];
       expected = "\"a\\\"b\" \"c\\\\d\"";
+    };
+  };
+  signOnGate = {
+    testBypassStopsAtPathBoundary = {
+      expr = builtins.attrNames bypassed;
+      expected = [
+        "= /api"
+        "^~ /api/"
+      ];
+    };
+    testBypassKeepsLocationSettings = {
+      expr = bypassed."= /api".extraConfig;
+      expected = "proxy_buffering off;\nauth_request off;\n";
+    };
+    testDecisionUsesDeclaredHost = {
+      expr =
+        builtins.match ".*X-Original-URL https://app[.]example[.]org[$]request_uri;.*"
+          (gate.locations "app.example.org")."= /internal/homelab-sso/authz".extraConfig != null;
+      expected = true;
     };
   };
 }

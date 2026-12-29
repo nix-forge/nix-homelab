@@ -87,7 +87,7 @@ in
     system.build.musicShuffleConfiguration = program;
     systemd.services.music-shuffle-configuration = {
       description = "Maintain private standalone-song shuffle playlists";
-      wantedBy = [ "multi-user.target" ];
+      wantedBy = [ "homelab-deferred.target" ];
       requires = [ "navidrome.service" ] ++ cfg.readyUnits;
       after = [ "navidrome.service" ] ++ cfg.readyUnits;
       unitConfig.ConditionPathIsMountPoint = cfg.requiredMounts;

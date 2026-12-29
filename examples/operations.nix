@@ -1,21 +1,8 @@
 # Merge into the consuming host alongside its real mounts and nix-seal catalog.
-{ config, lib, ... }: {
+{ config, ... }: {
   homelab.operations = {
     enable = true;
     backup.job = "homelab";
-    # Native local Immich PostgreSQL can be exported without another credential.
-    # Remote databases still require an explicit matching export and pgpass file.
-    postgresql.immich =
-      lib.mkIf
-        (
-          config.services.immich.enable
-          && config.services.immich.database.enable
-          && lib.hasPrefix "/" config.services.immich.database.host
-        )
-        {
-          inherit (config.services.immich.database) host port;
-          database = config.services.immich.database.name;
-        };
     pressure = {
       enable = true;
       # Reserve working space on the actual download filesystem, including

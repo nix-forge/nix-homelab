@@ -1,20 +1,26 @@
 { config, lib, ... }:
 let
-  names = builtins.attrNames (import ./catalog.nix).core;
+  catalog = (import ./catalog.nix).core;
+  names = builtins.attrNames catalog;
   enabled = lib.filter (name: config.homelab.apps.${name}.enable) names;
+  sandboxed = lib.filter (name: catalog.${name}.sandbox or true) enabled;
 in
 {
   options.homelab.apps = lib.genAttrs names (name: {
-    enable = lib.mkEnableOption "${name} with homelab defaults";
+    enable = lib.mkEnableOption "${catalog.${name}.title} with homelab defaults";
   });
   config = lib.mkIf (enabled != [ ]) {
     networking.firewall.enable = lib.mkDefault true;
     services = lib.genAttrs enabled (
       name:
-      { enable = true; } // lib.optionalAttrs (name != "nzbget") { openFirewall = lib.mkDefault false; }
+      {
+        enable = true;
+      }
+      // lib.optionalAttrs (catalog.${name}.firewallOption or true) {
+        openFirewall = lib.mkDefault false;
+      }
     );
-    # Plex's FHS launcher needs its upstream sandbox choices.
-    systemd.services = lib.genAttrs (lib.remove "plex" enabled) (_: {
+    systemd.services = lib.genAttrs sandboxed (_: {
       serviceConfig = {
         NoNewPrivileges = lib.mkDefault true;
         PrivateTmp = lib.mkDefault true;

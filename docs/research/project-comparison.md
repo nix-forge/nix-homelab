@@ -80,7 +80,7 @@ activation. UTF-8 substitution does not escape INI, JSON or environment-file
 syntax. A complete encrypted configuration avoids unsafe interpolation of
 arbitrary credential bytes. Identity creation and provisioning remain operator
 steps. These recommendations follow the
-[authoring guide](https://github.com/nix-forge/nix-seal/blob/main/docs/nix-authoring.md)
+[authoring guide](https://github.com/nix-forge/nix-seal/blob/f9034915c0938f09251e5e02033c69c05cf34ee9/docs/nix-authoring.md)
 and
 [nix-conf integration guide](https://github.com/nix-forge/nix-conf/blob/main/docs/secrets.md).
 

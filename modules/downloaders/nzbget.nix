@@ -6,7 +6,6 @@
 }:
 let
   cfg = config.homelab.apps.nzbget;
-  vpn = config.homelab.vpn;
   pathType = lib.types.strMatching "/[A-Za-z0-9_./-]+";
 in
 {
@@ -18,7 +17,7 @@ in
     };
     bindAddress = lib.mkOption {
       type = lib.types.str;
-      default = if cfg.vpn.enable then vpn.namespace.bindAddress else "127.0.0.1";
+      default = import ../lib/vpn-address.nix config cfg;
       description = "Control interface address.";
     };
     controlPort = lib.mkOption {
@@ -26,7 +25,6 @@ in
       default = 6789;
       description = "Control interface TCP port.";
     };
-    vpn.enable = lib.mkEnableOption "VPN egress for NZBGet";
   };
   config = lib.mkIf cfg.enable {
     assertions = [
@@ -40,10 +38,6 @@ in
             && !(lib.hasInfix "\n" cfg.credentialsFile)
           );
         message = "NZBGet requires a credentialsFile at an absolute runtime path outside the Nix store.";
-      }
-      {
-        assertion = cfg.vpn.enable -> vpn.enable;
-        message = "NZBGet VPN requires homelab.vpn.enable.";
       }
     ];
     services.nzbget.settings = {
@@ -72,10 +66,6 @@ in
       WriteBuffer = lib.mkDefault 1024;
     };
     systemd.services.nzbget = {
-      vpn = {
-        inherit (cfg.vpn) enable;
-        namespace = vpn.namespace.name;
-      };
       preStart = lib.mkAfter (
         (import ../../lib/render-text.nix) ./scripts/nzbget-configure-credentials.sh {
           pkgs_python3 = pkgs.python3;
@@ -91,6 +81,5 @@ in
         ];
       };
     };
-    homelab.vpn.namespace.hostIngressPorts.tcp = lib.mkIf cfg.vpn.enable [ cfg.controlPort ];
   };
 }

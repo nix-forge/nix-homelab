@@ -7,6 +7,7 @@
 let
   catalog = import ../catalog.nix;
   cfg = config.homelab.integration;
+  inherit (config.homelab) vpn;
   json = pkgs.formats.json { };
   secretName = path: "secret-${builtins.substring 0 24 (builtins.hashString "sha256" path)}";
   secretPaths =
@@ -17,41 +18,7 @@ let
       lib.concatMap secretPaths value
     else
       [ ];
-  sensitiveKey =
-    key:
-    let
-      normalized = lib.replaceStrings [ "_" "-" "." ] [ "" "" "" ] (lib.toLower key);
-    in
-    lib.any (needle: lib.hasInfix needle normalized) [
-      "apikey"
-      "authorization"
-      "credential"
-      "currentpw"
-      "passphrase"
-      "password"
-      "privatekey"
-      "secret"
-      "token"
-      "newpw"
-    ];
-  validSecrets =
-    value:
-    if builtins.isAttrs value then
-      if value ? _secret then
-        builtins.attrNames value == [ "_secret" ]
-      else
-        lib.all (
-          key:
-          let
-            item = value.${key};
-          in
-          (if sensitiveKey key then item == "" || (builtins.isAttrs item && item ? _secret) else true)
-          && validSecrets item
-        ) (builtins.attrNames value)
-    else if builtins.isList value then
-      lib.all validSecrets value
-    else
-      true;
+  validSecretReferences = import ../lib/secret-references.nix lib;
   runtime =
     value:
     if builtins.isAttrs value then
@@ -151,8 +118,11 @@ let
           ;
       };
     in
-    keysOnly (builtins.attrNames schemas) settings
-    && lib.all (name: typedFields schemas.${name} settings.${name}) (builtins.attrNames settings);
+    keysOnly (builtins.attrNames schemas ++ [ "refuseDangerousDownloads" ]) settings
+    && builtins.isBool (settings.refuseDangerousDownloads or false)
+    && lib.all (name: typedFields schemas.${name} settings.${name}) (
+      builtins.attrNames (removeAttrs settings [ "refuseDangerousDownloads" ])
+    );
   loginSettings =
     value:
     typedFields {
@@ -170,6 +140,7 @@ let
     typedFields {
       collectionType = builtins.isString;
       paths = strings;
+      keepExtraPaths = builtins.isBool;
       options = builtins.isAttrs;
     } value
     && value ? collectionType
@@ -219,6 +190,7 @@ let
         builtins.isList items && lib.all (item: typedFields { fullPath = builtins.isString; } item) items;
       mediaType = builtins.isString;
       icon = builtins.isString;
+      keepExtraFolders = builtins.isBool;
     } value
     && value ? folders
     && value ? mediaType;
@@ -333,9 +305,12 @@ let
         "enabledLanguages"
         "defaultProfiles"
         "seriesTypeProfiles"
+        "initialProviders"
+        "subsync"
       ] settings
       && lib.all (name: !(builtins.hasAttr name settings) || builtins.isAttrs settings.${name}) [
         "general"
+        "subsync"
         "sonarr"
         "radarr"
         "providers"
@@ -344,6 +319,7 @@ let
         "seriesTypeProfiles"
       ]
       && (!(settings ? enabledLanguages) || strings settings.enabledLanguages)
+      && (!(settings ? initialProviders) || strings settings.initialProviders)
       && (
         !(settings ? seriesTypeProfiles)
         || lib.all builtins.isString (lib.attrValues settings.seriesTypeProfiles)
@@ -387,6 +363,9 @@ let
       resources = service.resources ++ service.extraResources;
       apiKey = if service.apiKeyFile == null then "" else { _secret = service.apiKeyFile; };
     }
+    // lib.optionalAttrs (
+      vpn.enable && lib.hasPrefix "http://${vpn.namespace.bindAddress}:" service.url
+    ) { allowLinkLocalHttp = true; }
     // lib.optionalAttrs (service.privateIndexersFile != null) {
       privateIndexers = {
         _secret = service.privateIndexersFile;
@@ -417,12 +396,14 @@ let
           "delayprofile"
           "notification"
           "remotepathmapping"
+          "importlist"
+          "releaseprofile"
         ];
         description = "Supported Arr collection endpoint.";
       };
       match = lib.mkOption {
         type = lib.types.attrsOf json.type;
-        description = "Stable name, path, or label used to find exactly one owned object.";
+        description = "Stable name, path, or label used to find exactly one owned object. Tag labels match without case distinctions.";
       };
       values = lib.mkOption {
         inherit (json) type;
@@ -431,9 +412,33 @@ let
       };
     };
   };
+  inherit (import ../lib/first-visitor.nix)
+    readyDirectory
+    readyFile
+    firstVisitorKind
+    withhold
+    ;
+  claimable = lib.filterAttrs (_: service: firstVisitorKind service.kind) cfg.services;
+  # Without an answer from the application, its site stays as it is.
+  publishClaim = pkgs.writeShellScript "homelab-publish-claim" ''
+    [ -f "$1" ] || exit 0
+    case "$(${pkgs.coreutils}/bin/head -c 3 "$1")" in
+      yes) ${pkgs.coreutils}/bin/touch "$2" ;;
+      no) ${pkgs.coreutils}/bin/rm -f "$2" ;;
+    esac
+  '';
+  # Jobs whose application runs on this host, by the unit that runs it.
+  claimedLocally = lib.filterAttrs (
+    _: service:
+    lib.hasPrefix "http://" service.url && (config.services.${localService service}.enable or false)
+  ) claimable;
 in
 {
   imports = [
+    ./automatic.nix
+    ./credentials.nix
+    ./people.nix
+    ./sign-on.nix
     ./services/jellyfin.nix
     ./services/prowlarr.nix
     ./services/seerr.nix
@@ -445,8 +450,8 @@ in
     enable = lib.mkEnableOption "authenticated application reconciliation";
     interval = lib.mkOption {
       type = lib.types.str;
-      default = "15min";
-      description = "Delay between completed reconciliation runs. No overlapping jobs are started.";
+      default = "1h";
+      description = "Delay between completed reconciliation runs. No overlapping jobs are started. Jobs also run at boot and at every activation.";
     };
     services = lib.mkOption {
       default = { };
@@ -545,8 +550,8 @@ in
           message = "Integration ${name} can select sonarr-anime only for a Sonarr adapter.";
         }
         {
-          assertion = validSecrets (definition service);
-          message = "Integration ${name} passwords, API keys and tokens must use runtime _secret references.";
+          assertion = validSecretReferences (definition service);
+          message = "Integration ${name} passwords, API keys, tokens, cookies and webhook addresses must use runtime _secret references.";
         }
         {
           assertion = service.privateIndexersFile == null || service.kind == "prowlarr";
@@ -587,6 +592,23 @@ in
           message = "Integration ${name} resources require a stable name, path, or label match.";
         }
         {
+          assertion = lib.all (
+            resource:
+            (resource.endpoint == "importlist" -> service.kind != "prowlarr")
+            && (
+              resource.endpoint == "releaseprofile"
+              -> (
+                builtins.elem service.kind [
+                  "sonarr"
+                  "radarr"
+                ]
+                && resource.match ? name
+              )
+            )
+          ) service.resources;
+          message = "Integration ${name} declares an unsupported resource. Import lists need Sonarr, Radarr or Lidarr; release profiles need Sonarr or Radarr and a name match.";
+        }
+        {
           assertion =
             service.apiKeyFile != null
             || builtins.elem service.kind [
@@ -620,24 +642,43 @@ in
         name: service:
         lib.nameValuePair "homelab-integrate-${name}" {
           description = "Reconcile ${name} application configuration";
-          wantedBy = [ "multi-user.target" ];
+          wantedBy = [
+            "homelab-deferred.target"
+          ]
+          ++ lib.optional (claimedLocally ? ${name}) "${localService service}.service";
           wants = [ "network-online.target" ];
           after = [
             "network-online.target"
             "${localService service}.service"
           ]
           ++ service.after;
-          requires = service.after;
+          # Prowlarr protects its sources even while the job of a manager fails.
+          requires = lib.filter (
+            unit: service.kind != "prowlarr" || !(lib.hasPrefix "homelab-integrate-" unit)
+          ) service.after;
+          # A run that began before the application stopped must not answer for
+          # the application that starts next.
+          partOf = lib.optional (claimedLocally ? ${name}) "${localService service}.service";
           serviceConfig = {
             Type = "oneshot";
             ExecStart = command name service;
+            # The job records whether an administrator exists, even when a later
+            # step fails. The proxy cannot read its private directory, which
+            # disappears with each run and so never holds an old answer.
+            ExecStopPost = lib.mkIf (firstVisitorKind service.kind) [
+              "+${publishClaim} /run/homelab-integrate-${name}/claimed ${readyFile name}"
+            ];
             Restart = "on-failure";
             RestartSec = "30s";
+            RestartSteps = 5;
+            RestartMaxDelaySec = "15min";
             RestartPreventExitStatus = 65;
             LoadCredential = map (path: "${secretName path}:${path}") (paths service);
             DynamicUser = true;
             StateDirectory = "homelab-integrate-${name}";
             StateDirectoryMode = "0700";
+            RuntimeDirectory = "homelab-integrate-${name}";
+            RuntimeDirectoryMode = "0700";
             UMask = "0077";
             NoNewPrivileges = true;
             PrivateTmp = true;
@@ -660,12 +701,23 @@ in
           };
         }
       ) cfg.services)
+      // (lib.concatMapAttrs (
+        name: service: withhold pkgs name "${localService service}.service"
+      ) claimedLocally)
       // (lib.mapAttrs' (
         name: service:
         lib.nameValuePair "homelab-key-${name}" {
           before = [ "${localService service}.service" ];
           requiredBy = [ "${localService service}.service" ];
-          inherit (service) after;
+          # The application waits for this unit. Order it after secret providers,
+          # never after jobs which need a running application.
+          after = lib.filter (
+            unit:
+            !lib.any (prefix: lib.hasPrefix prefix unit) [
+              "homelab-configure-"
+              "homelab-integrate-"
+            ]
+          ) service.after;
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
@@ -689,15 +741,26 @@ in
           serviceConfig.ExecStartPre = [
             "${
               pkgs.python3.withPackages (ps: [ ps.pyyaml ])
-            }/bin/python3 ${../../scripts/integration/bazarr_key.py} ${lib.escapeShellArg config.services.bazarr.dataDir}"
+            }/bin/python3 ${../../scripts/integration/bazarr_key.py} ${lib.escapeShellArg config.services.bazarr.dataDir}${
+              lib.optionalString (lib.any (account: account.serviceUnit == "bazarr.service") (
+                lib.attrValues cfg.webAuth
+              )) " --require-login"
+            }"
           ];
         }
       ) bazarrKeys);
+    systemd.tmpfiles.settings.homelab-ready = lib.mkIf (claimable != { }) {
+      ${readyDirectory}.d.mode = "0755";
+    };
     systemd.timers = lib.mapAttrs' (
       name: _:
       lib.nameValuePair "homelab-integrate-${name}" {
         wantedBy = [ "timers.target" ];
         timerConfig = {
+          # A job whose first start failed on a dependency never ran, so it
+          # has no inactive time to count from. This delay is separate from
+          # the interval so that a long interval does not postpone that retry.
+          OnBootSec = "15min";
           OnUnitInactiveSec = cfg.interval;
           RandomizedDelaySec = "30s";
         };

@@ -19,7 +19,8 @@ let
       inherit description;
     };
   downloadClientType = types.submodule (
-    { name, ... }: {
+    { name, ... }@client:
+    {
       options = {
         type = mkOption {
           type = types.enum [
@@ -38,7 +39,12 @@ let
         };
         host = mkOption {
           type = types.str;
-          default = "127.0.0.1";
+          default =
+            let
+              local = config.homelab.catalog.${client.config.type} or null;
+            in
+            if local != null && local.enable then local.endpoint.address else "127.0.0.1";
+          defaultText = lib.literalMD "the address of the client enabled on this host, inside or outside the VPN";
           description = "Host name or address reachable from the manager.";
         };
         port = mkOption {
@@ -444,6 +450,11 @@ let
           default = { };
           description = "Typed service-specific naming templates.";
         };
+        refuseDangerousDownloads = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Mark a download from any search source as failed when it holds a program instead of media. The manager then looks for another release. Sonarr and Radarr only; sources with their own choice keep it.";
+        };
       };
       extraResources = mkOption {
         type = types.listOf json.type;
@@ -589,6 +600,9 @@ let
       downloadHandling = compact instance.settings.downloadHandling;
       mediaManagement = compact instance.settings.mediaManagement;
       naming = compact instance.settings.naming;
+    }
+    // lib.optionalAttrs instance.settings.refuseDangerousDownloads {
+      refuseDangerousDownloads = true;
     };
   service = instance: {
     inherit (instance)

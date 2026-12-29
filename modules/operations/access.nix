@@ -10,8 +10,12 @@ let
   hostname = types.strMatching "[a-z0-9][a-z0-9.-]+";
   runtimePath = types.nullOr (types.strMatching "/[A-Za-z0-9_./-]+");
   backendNames = builtins.attrNames cfg.backends;
-  stateDir = "/var/lib/authelia-homelab";
   authOrigin = "https://${cfg.portal}.${cfg.domain}";
+  authelia = import ../lib/authelia.nix lib {
+    inherit (cfg) domain;
+    portalUrl = authOrigin;
+    sites = lib.mapAttrs' (name: lib.nameValuePair "${name}.${cfg.domain}") cfg.backends;
+  };
   privateFile = path: path != null && !(lib.hasPrefix "/nix/store" path);
   sanitizeHeaders = ''
     request_header -Remote-User
@@ -158,57 +162,14 @@ in
       }
     ];
     homelab.operations.state.authelia = {
-      paths = [ stateDir ];
+      paths = [ authelia.stateDir ];
       units = [ "authelia-homelab.service" ];
     };
     services = {
       authelia.instances.homelab = {
         enable = true;
         secrets = { inherit (cfg) jwtSecretFile sessionSecretFile storageEncryptionKeyFile; };
-        settings = {
-          theme = "auto";
-          log.level = "info";
-          server.address = "tcp://127.0.0.1:9091/";
-          authentication_backend = {
-            password_reset.disable = true;
-            file = {
-              path = "/run/credentials/authelia-homelab.service/users";
-              watch = false;
-            };
-          };
-          access_control = {
-            default_policy = "deny";
-            rules = lib.mapAttrsToList (
-              name: backend:
-              {
-                domain = "${name}.${cfg.domain}";
-                inherit (backend) policy;
-              }
-              // lib.optionalAttrs (backend.subjects != [ ]) { subject = backend.subjects; }
-            ) cfg.backends;
-          };
-          session = {
-            name = "homelab_session";
-            same_site = "lax";
-            inactivity = "5m";
-            expiration = "1h";
-            remember_me = "0";
-            cookies = [
-              {
-                inherit (cfg) domain;
-                authelia_url = authOrigin;
-              }
-            ];
-          };
-          storage.local.path = "${stateDir}/db.sqlite3";
-          notifier.filesystem.filename = "${stateDir}/notifications.txt";
-          totp.issuer = cfg.domain;
-          regulation = {
-            max_retries = 3;
-            find_time = "2m";
-            ban_time = "5m";
-          };
-        };
+        inherit (authelia) settings;
       };
       caddy = {
         enable = true;

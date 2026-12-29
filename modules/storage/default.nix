@@ -5,27 +5,20 @@
   ...
 }:
 let
+  catalog = (import ../catalog.nix).core;
   cfg = config.homelab.storage;
   pathType = lib.types.strMatching "/[A-Za-z0-9_./-]+";
   dedicatedPath = import ../lib/media-directory.nix lib;
-  enabled = names: lib.filter (name: config.homelab.apps.${name}.enable) names;
-  downloaders = enabled [
-    "qbittorrent"
-    "sabnzbd"
-    "nzbget"
-  ];
-  managers = enabled [
-    "sonarr"
-    "radarr"
-    "lidarr"
-  ];
-  subtitleWriters = enabled [ "bazarr" ];
-  readers = enabled [
-    "jellyfin"
-    "plex"
-    "navidrome"
-    "audiobookshelf"
-  ];
+  # Roles come from each application's catalog entry.
+  withRole =
+    role:
+    lib.filter (name: (catalog.${name}.media or null) == role && config.homelab.apps.${name}.enable) (
+      builtins.attrNames catalog
+    );
+  downloaders = withRole "downloader";
+  managers = withRole "manager";
+  subtitleWriters = withRole "subtitles";
+  readers = withRole "reader";
   consumers = downloaders ++ managers ++ subtitleWriters ++ readers;
   directories = [
     cfg.rootDir
@@ -42,18 +35,17 @@ let
       lib.attrValues config.homelab.apps.qbittorrent.configuration.categories
     )
   )
-  ++ map (name: "${cfg.libraryDir}/${name}") [
-    "movies"
-    "tv"
-    "music"
-    "books"
-    "audiobooks"
-  ]
-  ++ map (name: "${cfg.libraryDir}/.recycle/${name}") [
-    "sonarr"
-    "radarr"
-    "lidarr"
-  ];
+  ++ map (name: "${cfg.libraryDir}/${name}") (
+    map (entry: entry.library.folder) (lib.filter (entry: entry ? library) (lib.attrValues catalog))
+    ++ [
+      "books"
+      "audiobooks"
+    ]
+  )
+  ++ map (name: "${cfg.libraryDir}/.recycle/${name}") (
+    lib.filter (name: catalog.${name} ? library) (builtins.attrNames catalog)
+  )
+  ++ cfg.extraDirectories;
 in
 {
   options.homelab.storage = {
@@ -79,6 +71,11 @@ in
       type = lib.types.strMatching "[a-z_][a-z0-9_-]*";
       default = "media";
       description = "Supplementary group shared by media services; state keeps each service's own group.";
+    };
+    extraDirectories = lib.mkOption {
+      type = lib.types.listOf pathType;
+      default = [ ];
+      description = "Further directories below the media root to create for the media group, such as additional library folders.";
     };
     requiredMounts = lib.mkOption {
       type = lib.types.listOf pathType;

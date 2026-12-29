@@ -2,12 +2,14 @@
   config,
   lib,
   pkgs,
+  homelabPkgs,
   ...
 }:
 let
   selectedPostgresSocket = (import ../lib/postgresql-socket.nix) lib config.services.postgresql.settings;
   postgresSocket =
     if selectedPostgresSocket == null then "/run/postgresql" else selectedPostgresSocket;
+  postgresqlUnits = import ../lib/postgresql-units.nix;
   cfg = config.services.audiomuse-ai;
   runtimePath = lib.types.strMatching "/[A-Za-z0-9_./-]+";
   stateDir = "/var/lib/${cfg.stateDirectory}";
@@ -122,7 +124,7 @@ in
 {
   options.services.audiomuse-ai = {
     enable = lib.mkEnableOption "native AudioMuse-AI music discovery";
-    package = lib.mkPackageOption pkgs "audiomuse-ai" { };
+    package = lib.mkPackageOption homelabPkgs "audiomuse-ai" { };
     user = lib.mkOption {
       type = lib.types.str;
       default = "audiomuse";
@@ -253,11 +255,13 @@ in
       '';
     };
 
+    homelab.profiles.desktop.backgroundUnits = [ "audiomuse-ai" ];
+
     systemd.services.audiomuse-ai = {
       description = "AudioMuse-AI music discovery";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "postgresql.service" ];
-      after = [ "postgresql.service" ];
+      requires = postgresqlUnits;
+      after = postgresqlUnits;
       environment = cfg.extraEnvironment;
       path = [ config.services.postgresql.package ];
       serviceConfig = {

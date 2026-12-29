@@ -18,14 +18,35 @@
         # integrated example enforces equivalent values through Jellyfin's API;
         # retaining them here makes the intended native policy explicit.
         maxConcurrentStreams = lib.mkDefault 2;
-        threadCount = lib.mkDefault 2;
         throttleTranscoding = lib.mkDefault true;
         deleteSegments = lib.mkDefault true;
       };
     })
-    (lib.mkIf config.homelab.apps.plex.enable {
-      services.plex.accelerationDevices = lib.mkDefault [ ];
-    })
+    # Upstream uses the card for nothing until each part is named. Every card
+    # with a video unit from the last ten years supports these.
+    (lib.mkIf
+      (config.homelab.apps.jellyfin.enable && config.services.jellyfin.hardwareAcceleration.enable)
+      {
+        services.jellyfin.transcoding = {
+          enableHardwareEncoding = lib.mkDefault true;
+          hardwareDecodingCodecs = lib.genAttrs [ "h264" "hevc" "hevc10bit" ] (_: lib.mkDefault true);
+        };
+      }
+    )
+    # The native module admits only the named device, which CUDA cannot open alone.
+    (lib.mkIf
+      (
+        config.homelab.apps.jellyfin.enable
+        && config.services.jellyfin.hardwareAcceleration.enable
+        && config.services.jellyfin.hardwareAcceleration.type == "nvenc"
+      )
+      {
+        systemd.services.jellyfin.serviceConfig.DeviceAllow = [
+          "/dev/nvidiactl rw"
+          "/dev/nvidia-uvm rw"
+        ];
+      }
+    )
     (lib.mkIf config.homelab.apps.navidrome.enable {
       services.navidrome.settings = {
         MusicFolder = "${config.homelab.storage.libraryDir}/music";
@@ -41,10 +62,16 @@
           PurgeMissing = lib.mkDefault "never";
         };
         Transcoding = {
-          MaxConcurrent = lib.mkDefault 2;
-          MaxConcurrentPerUser = lib.mkDefault 1;
+          MaxConcurrent = lib.mkDefault 6;
+          # Players prepare the next song while the current one plays.
+          MaxConcurrentPerUser = lib.mkDefault 3;
           EnableCancellation = lib.mkDefault true;
         };
+      };
+      # Upstream leaves a crashed server stopped.
+      systemd.services.navidrome.serviceConfig = {
+        Restart = lib.mkDefault "on-failure";
+        RestartSec = lib.mkDefault "5s";
       };
       # Storage preparation owns this path after checking the real mount.
       systemd.tmpfiles.settings.navidromeDirs.${config.services.navidrome.settings.MusicFolder} =

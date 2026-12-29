@@ -46,9 +46,6 @@ let
   secret = name: cfg.credentials.${name};
   runtimeSecret = name: "${secretRuntime}/${name}";
   inherit (cfg) port;
-  prowlarrBridgePort = cfg.prowlarr.bridgePort;
-  prowlarrSocket = "/run/bookorbit-prowlarr/bridge.sock";
-  namespaceUnit = "vpn-confinement-netns@${vpn.name}.service";
   appUnit = "bookorbit.service";
   dbUnit = "bookorbit-native-db.service";
   nativeDbDir = "${home}/postgres/native";
@@ -70,22 +67,14 @@ let
     }
   );
   metadataPsqlInput = "${lib.getExe' nativePostgres "psql"} -X -q -v ON_ERROR_STOP=1 -h ${nativeDbSocket} -U ${nativeDbUser} -d bookorbit";
-  resolver = pkgs.writeText "bookorbit-vpn-resolv.conf" (
-    lib.concatMapStringsSep "" (server: "nameserver ${server}\n") config.homelab.vpn.interface.dns
-  );
-  nsswitch = pkgs.writeText "bookorbit-vpn-nsswitch.conf" "hosts: files dns\n";
-  networkPolicy = {
-    NetworkNamespacePath = "/run/netns/${vpn.name}";
-    BindReadOnlyPaths = [
-      "${resolver}:/etc/resolv.conf"
-      "${nsswitch}:/etc/nsswitch.conf"
-    ];
-    InaccessiblePaths = [
-      "-/run/systemd/resolve/io.systemd.Resolve"
-      "-/run/systemd/resolve/io.systemd.Resolve.Monitor"
-      "-/run/nscd"
-      "-/run/dbus/system_bus_socket"
-    ];
+  # Wyrmhole supplies the namespace, its resolver and a private /run.
+  confined = {
+    enable = true;
+    namespace = vpn.name;
+  };
+  # Units that talk to PostgreSQL also see its socket directory, read-only.
+  confinedWithDb = confined // {
+    hostRuntimePaths = [ nativeDbSocket ];
   };
   bootstrap = pkgs.writers.writePython3Bin "bootstrap-bookorbit" {
     # The repository formats with Ruff's current operator wrapping style.
@@ -174,6 +163,12 @@ let
   };
 in
 {
+  imports = [
+    (lib.mkRemovedOptionModule [ "homelab" "apps" "bookorbit" "prowlarr" "bridgePort" ]
+      "BookOrbit reaches Prowlarr through homelab.vpn.hostServices, on homelab.apps.bookorbit.prowlarr.port."
+    )
+  ];
+
   options.homelab.apps.bookorbit = {
     enable = lib.mkEnableOption "private BookOrbit discovery and requests";
     uid = lib.mkOption {
@@ -285,11 +280,6 @@ in
         type = lib.types.port;
         default = 9696;
         description = "Host-local Prowlarr port.";
-      };
-      bridgePort = lib.mkOption {
-        type = lib.types.port;
-        default = 13007;
-        description = "Namespace-local Prowlarr bridge port.";
       };
       apiKeyFile = lib.mkOption {
         type = lib.types.str;
@@ -432,10 +422,10 @@ in
         assertion =
           config.homelab.vpn.enable
           && config.homelab.operations.lanHttps.enable
-          && config.services.vpnConfinement.namespaces.${vpn.name}.servicePolicy == "enforced"
-          && config.services.vpnConfinement.namespaces.${vpn.name}.dns.mode == "strict"
-          && !config.services.vpnConfinement.namespaces.${vpn.name}.dns.allowHostResolverIPC
-          && config.services.vpnConfinement.namespaces.${vpn.name}.wireguard.endpointPinning.enable;
+          && config.services.wyrmhole.namespaces.${vpn.name}.servicePolicy == "enforced"
+          && config.services.wyrmhole.namespaces.${vpn.name}.dns.mode == "strict"
+          && !config.services.wyrmhole.namespaces.${vpn.name}.dns.allowHostResolverIPC
+          && config.services.wyrmhole.namespaces.${vpn.name}.wireguard.endpointPinning.enable;
         message = "BookOrbit requires private HTTPS and an enforced VPN namespace with strict DNS and a pinned endpoint.";
       }
       {
@@ -531,13 +521,16 @@ in
           lib.all
             (
               name:
-              config.systemd.services.${name}.serviceConfig.NetworkNamespacePath
-              == networkPolicy.NetworkNamespacePath
+              let
+                unit = config.systemd.services.${name};
+              in
+              unit.vpn.enable
+              && unit.vpn.namespace == vpn.name
+              && unit.serviceConfig.NetworkNamespacePath == "/run/netns/${vpn.name}"
             )
             [
               "bookorbit-metadata-policy"
               "bookorbit-bootstrap"
-              "bookorbit-prowlarr-namespace-bridge"
               "bookorbit"
             ];
         message = "BookOrbit network workloads must use the VPN namespace.";
@@ -606,52 +599,6 @@ in
     );
 
     systemd.services = {
-      bookorbit-prowlarr-host-bridge = {
-        description = "Bridge BookOrbit's private Unix socket to local Prowlarr";
-        wantedBy = [ "multi-user.target" ];
-        requires = [ "prowlarr.service" ];
-        after = [ "prowlarr.service" ];
-        serviceConfig = {
-          Type = "simple";
-          User = "bookorbit";
-          Group = "bookorbit";
-          ExecStart = "${lib.getExe pkgs.socat} UNIX-LISTEN:${prowlarrSocket},fork,mode=0600 TCP:127.0.0.1:${toString cfg.prowlarr.port}";
-          RuntimeDirectory = "bookorbit-prowlarr";
-          RuntimeDirectoryMode = "0700";
-          IPAddressDeny = [ "any" ];
-          IPAddressAllow = [ "127.0.0.0/8" ];
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          NoNewPrivileges = true;
-          Restart = "on-failure";
-        };
-      };
-      bookorbit-prowlarr-namespace-bridge = {
-        description = "Expose local Prowlarr socket to BookOrbit's VPN namespace";
-        wantedBy = [ "multi-user.target" ];
-        requires = [
-          "bookorbit-prowlarr-host-bridge.service"
-          namespaceUnit
-        ];
-        after = [
-          "bookorbit-prowlarr-host-bridge.service"
-          namespaceUnit
-        ];
-        serviceConfig = networkPolicy // {
-          Type = "simple";
-          User = "bookorbit";
-          Group = "bookorbit";
-          ExecStart = "${lib.getExe pkgs.socat} TCP-LISTEN:${toString prowlarrBridgePort},bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:${prowlarrSocket}";
-          IPAddressDeny = [ "any" ];
-          IPAddressAllow = [ "127.0.0.0/8" ];
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          NoNewPrivileges = true;
-          Restart = "on-failure";
-        };
-      };
       bookorbit-media-access = {
         description = "Grant BookOrbit scoped access to book media and its intake";
         wantedBy = [ "multi-user.target" ];
@@ -701,10 +648,11 @@ in
       };
       bookorbit-metadata-policy = {
         description = "Limit initial BookOrbit metadata providers";
-        wantedBy = [ "multi-user.target" ];
+        wantedBy = [ "homelab-deferred.target" ];
         requires = [ appUnit ];
         after = [ appUnit ];
-        serviceConfig = networkPolicy // {
+        vpn = confinedWithDb;
+        serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
           User = "bookorbit";
@@ -723,14 +671,13 @@ in
       bookorbit-bootstrap = {
         description = "Claim and verify the sealed BookOrbit administrator";
         wantedBy = [
-          "multi-user.target"
+          "homelab-deferred.target"
           appUnit
         ];
         bindsTo = [ appUnit ];
         requires = [
           appUnit
           "bookorbit-metadata-policy.service"
-          "bookorbit-prowlarr-namespace-bridge.service"
           cfg.prowlarr.readyUnit
           cfg.secretReadyUnit
         ]
@@ -741,7 +688,6 @@ in
         after = [
           appUnit
           "bookorbit-metadata-policy.service"
-          "bookorbit-prowlarr-namespace-bridge.service"
           cfg.prowlarr.readyUnit
           cfg.secretReadyUnit
         ]
@@ -749,12 +695,13 @@ in
           "qbittorrent.service"
           "homelab-configure-qbittorrent.service"
         ];
-        serviceConfig = networkPolicy // {
+        vpn = confined;
+        serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
           User = "bookorbit";
           Group = "bookorbit";
-          ExecStart = "${bootstrap}/bin/bootstrap-bookorbit http://${vpn.bindAddress}:${toString port} http://127.0.0.1:${toString prowlarrBridgePort} ${bootstrapSettings}";
+          ExecStart = "${bootstrap}/bin/bootstrap-bookorbit http://${vpn.bindAddress}:${toString port} http://127.0.0.1:${toString cfg.prowlarr.port} ${bootstrapSettings}";
           LoadCredential =
             (map (name: "${name}:${secret name}") [
               "admin-username"
@@ -802,6 +749,9 @@ in
           ExecStart = "${lib.getExe' nativePostgres "postgres"} -D ${nativeDbDir} -k ${nativeDbSocket} -c listen_addresses= -p 5432";
           RuntimeDirectory = "bookorbit-postgres";
           RuntimeDirectoryMode = "0700";
+          # Confined clients bind this directory into their private /run. If a
+          # restart deleted and recreated it, they would keep the old, empty one.
+          RuntimeDirectoryPreserve = "yes";
           WorkingDirectory = home;
           ProtectSystem = "strict";
           ReadWritePaths = [
@@ -831,7 +781,6 @@ in
           "bookorbit-secrets.service"
           "bookorbit-media-access.service"
           cfg.readerReadyUnit
-          namespaceUnit
           storage.readyUnit
         ]
         ++ lib.optionals acquisition.enable bindUnits;
@@ -840,7 +789,6 @@ in
           "bookorbit-secrets.service"
           "bookorbit-media-access.service"
           cfg.readerReadyUnit
-          namespaceUnit
           storage.readyUnit
         ]
         ++ lib.optionals acquisition.enable bindUnits;
@@ -848,15 +796,20 @@ in
           home
           storage.libraryDir
         ];
-        serviceConfig = networkPolicy // {
+        # The launcher reads the staged credentials itself, inside the private /run.
+        vpn = confined // {
+          hostRuntimePaths = [
+            nativeDbSocket
+            secretRuntime
+          ];
+        };
+        serviceConfig = {
           ExecStart = lib.mkForce nativeAppLauncher;
           BindPaths = lib.optionals acquisition.enable (
             [ "${bindIntake}:/intake" ] ++ map (item: "${item.target}:${item.applicationPath}") libraryBinds
           );
-          BindReadOnlyPaths =
-            networkPolicy.BindReadOnlyPaths
-            ++ lib.optionals (!acquisition.enable) [ "${storage.libraryDir}:/books" ];
-          ReadWritePaths = [ "${home}/data" ] ++ lib.optionals acquisition.enable [ bindIntake ];
+          BindReadOnlyPaths = lib.optionals (!acquisition.enable) [ "${storage.libraryDir}:/books" ];
+          ReadWritePaths = [ "${home}/data" ];
           WorkingDirectory = home;
           PrivateUsers = lib.mkForce false;
           StateDirectoryMode = "0700";
@@ -883,6 +836,21 @@ in
       healthUrl = "http://${vpn.bindAddress}:${toString port}/api/v1/health";
       description = "BookOrbit discovery and requests";
     };
+    homelab.catalog.bookorbit = {
+      enable = lib.mkDefault true;
+      title = lib.mkDefault "BookOrbit";
+      description = lib.mkDefault "Find and request books";
+      group = lib.mkDefault "Reading";
+      icon = lib.mkDefault "mdi-book-search";
+      # This module declares its own site with a stricter browser policy.
+      web = {
+        site = lib.mkDefault cfg.https.siteName;
+        authentication = lib.mkDefault "app";
+        upstream = lib.mkDefault "http://${vpn.bindAddress}:${toString port}";
+        expose = lib.mkDefault false;
+      };
+    };
+    homelab.profiles.desktop.interactiveUnits = [ "bookorbit" ];
     homelab.operations.lanHttps.sites.${cfg.https.siteName} = {
       upstream = "http://${vpn.bindAddress}:${toString port}";
       streaming = true;
@@ -898,5 +866,7 @@ in
       add_header Referrer-Policy "no-referrer" always;
     '';
     homelab.vpn.namespace.hostIngressPorts.tcp = [ port ];
+    # Bootstrap registers the indexer through Prowlarr's API, which requires its key.
+    homelab.vpn.hostServices.prowlarr.port = cfg.prowlarr.port;
   };
 }

@@ -5,11 +5,20 @@ import json
 import os
 import pathlib
 import tempfile
+import typing
 import urllib.error
 import urllib.parse
 import urllib.request
 
 IDENTITY = ("libraryId", "dataType", "manualCollection", "manualCollectionName")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Report a redirect as an HTTP error instead of leaving the local backend."""
+
+    @typing.override
+    def redirect_request(self, *_args, **_kwargs):
+        return None
 
 
 def request(base, method, path, payload=None):
@@ -20,8 +29,9 @@ def request(base, method, path, payload=None):
         method=method,
         headers={"Content-Type": "application/json"},
     )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
+        with opener.open(req, timeout=15) as response:
             body = response.read()
     except urllib.error.HTTPError as error:
         raise RuntimeError(

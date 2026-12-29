@@ -2,6 +2,7 @@
   imports = [
     ./applications.nix
     ./automation.nix
+    ./household.nix
     ./infrastructure.nix
     ./jellyfin/ignore.nix
     ./jellyfin/plugins.nix

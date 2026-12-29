@@ -5,6 +5,32 @@ import json
 
 from common import ConfigurationError
 
+COLLECTION_SETTINGS = {
+    "languageProfiles",
+    "enabledLanguages",
+    "defaultProfiles",
+    "seriesTypeProfiles",
+    "initialProviders",
+}
+# Native sections which do not configure a subtitle provider.
+APPLICATION_SECTIONS = {
+    "analytics",
+    "auth",
+    "backup",
+    "cors",
+    "general",
+    "jellyfin",
+    "log",
+    "notifications",
+    "plex",
+    "postgresql",
+    "proxy",
+    "radarr",
+    "sonarr",
+    "subsync",
+    "translator",
+}
+
 
 def _merge_profile_items(current_items, declared_items):
     """Apply declared item fields while retaining fields supplied by Bazarr.
@@ -24,20 +50,40 @@ def _merge_profile_items(current_items, declared_items):
     return merged
 
 
+def _native_sections(settings, current):
+    """Expand `providers.<name>` into the native section of the same name.
+
+    Returns:
+        Declared fields for each native settings section.
+
+    Raises:
+        ConfigurationError: A provider is unknown or declares a field twice.
+
+    """
+    sections = {
+        name: fields
+        for name, fields in settings.items()
+        if name not in COLLECTION_SETTINGS and name != "providers"
+    }
+    for provider, fields in settings.get("providers", {}).items():
+        if provider in APPLICATION_SECTIONS or provider not in current:
+            raise ConfigurationError(f"Unknown subtitle provider {provider}")
+        section = sections.get(provider, {})
+        if not isinstance(fields, dict) or section.keys() & fields.keys():
+            raise ConfigurationError(
+                f"Invalid or duplicate settings for subtitle provider {provider}"
+            )
+        sections[provider] = {**section, **fields}
+    return sections
+
+
 def reconcile_bazarr(client, config, dry_run):
     current = client.request("GET", "/api/system/settings")
     if config["mode"] == "bootstrap":
         return {"unchanged": True}
     changed = {}
     settings = config.get("settings", {})
-    for section, fields in settings.items():
-        if section in {
-            "languageProfiles",
-            "enabledLanguages",
-            "defaultProfiles",
-            "seriesTypeProfiles",
-        }:
-            continue
+    for section, fields in _native_sections(settings, current).items():
         if section not in current or not isinstance(fields, dict):
             raise ConfigurationError("Unknown subtitle settings section")
         for key, declared_value in fields.items():
@@ -127,6 +173,9 @@ def reconcile_bazarr(client, config, dry_run):
         if not requested.issubset(enabled):
             # This endpoint replaces enabled languages; retain manual selections.
             changed["languages-enabled"] = sorted(enabled | requested)
+    providers = settings.get("initialProviders", [])
+    if providers and not current["general"].get("enabled_providers"):
+        changed["settings-general-enabled_providers"] = providers
     if changed and not dry_run:
         client.request("POST", "/api/system/settings", changed, form=True)
     series_changes = 0

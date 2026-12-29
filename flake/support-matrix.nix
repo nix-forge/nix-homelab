@@ -9,6 +9,8 @@ _: {
             class:
             map (name: {
               inherit class name;
+              inherit (catalog.${class}.${name}) title description group;
+              signOn = catalog.${class}.${name}.sso.gate or null;
               integrationAdapter = catalog.${class}.${name}.integration or null;
             }) (builtins.attrNames catalog.${class})
           )
@@ -19,16 +21,20 @@ _: {
       markdown = ''
         # Service catalog
 
-        Generated from `modules/catalog.nix`. Entries describe available modules
-        and integration adapters; they do not claim runtime or recovery coverage.
+        Generated from `modules/catalog`. Entries describe available modules and
+        integration adapters; they do not claim runtime or recovery coverage. The
+        last column says whether a shared sign-on page in front of the whole site
+        suits the application.
 
-        | Service | Class | Integration adapter |
-        | --- | --- | --- |
+        | Service | What it is for | Option | Integration adapter | Sign-on page |
+        | --- | --- | --- | --- | --- |
         ${lib.concatMapStringsSep "\n" (
           item:
-          "| ${item.name} | ${item.class} | ${
+          "| ${item.title} | ${item.description} | `homelab.${
+            if item.class == "core" then "apps" else "optional.apps"
+          }.${item.name}` | ${
             if item.integrationAdapter == null then "none" else item.integrationAdapter
-          } |"
+          } | ${if item.signOn == null then "no browser interface" else item.signOn} |"
         ) records}
       '';
     in
@@ -36,7 +42,7 @@ _: {
       packages.support-matrix = pkgs.writeText "nix-homelab-service-catalog.md" markdown;
       packages.support-matrix-json = pkgs.writeText "nix-homelab-service-catalog.json" (
         builtins.toJSON {
-          schemaVersion = 2;
+          schemaVersion = 3;
           services = records;
         }
       );
